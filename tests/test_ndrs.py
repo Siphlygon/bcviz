@@ -2,6 +2,8 @@
 Tests for bcviz.acquire.ndrs. No browser is launched: Playwright's page is a MagicMock, and for `download_incidence` the
 dashboard steps are replaced with fakes that record the order they run in.
 """
+import asyncio
+import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
@@ -209,7 +211,10 @@ class FakeDashboard:
 
     @contextmanager
     def sync_playwright(self):
-        """Simulate a Playwright browser."""
+        """Simulate a Playwright browser, which like the real one refuses to start inside an asyncio event loop."""
+        if in_event_loop():
+            raise RuntimeError("It looks like you are using Playwright Sync API inside the asyncio loop.")
+
         def launch(headless):
             self.launched_headless = headless
             return browser
@@ -223,6 +228,20 @@ class FakeDashboard:
 
         browser = SimpleNamespace(new_context=new_context, close=close)
         yield SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+
+
+def in_event_loop() -> bool:
+    """Whether this thread is running an asyncio event loop, as it is inside a Jupyter notebook."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+async def in_notebook(function, *args, **kwargs):
+    """Call `function` with an asyncio event loop running, as code in a Jupyter notebook cell is."""
+    return function(*args, **kwargs)
 
 
 @pytest.fixture
@@ -310,3 +329,37 @@ def test_download_rejects_unsupported_geography_without_opening_browser(dashboar
     with pytest.raises(ValueError, match="only downloaded for \\['MSOA', 'LAD'\\]"):
         ndrs.download_incidence(level, ["x"], tmp_path / "x.csv")
     assert dashboard.launched_headless is None
+
+
+# --- running inside an event loop (Jupyter) ---
+def test_download_works_inside_an_event_loop(dashboard, tmp_path):
+    """Test that `download_incidence` works from a Jupyter notebook, where an asyncio event loop is running."""
+    dest = tmp_path / "msoa.csv"
+    result = asyncio.run(in_notebook(ndrs.download_incidence, GeoLevel.MSOA, ["Bolton 001"], dest))
+    assert result == dest
+    assert dest.exists()
+    assert dashboard.closed
+
+
+def test_download_raises_errors_inside_an_event_loop(dashboard, tmp_path):
+    """Test that a step failing inside an event loop still raises to the caller, and still closes the browser."""
+    dashboard.fail_on = "wait"
+    with pytest.raises(ValueError, match="wait failed"):
+        asyncio.run(in_notebook(ndrs.download_incidence, GeoLevel.MSOA, ["Bolton 001"], tmp_path / "msoa.csv"))
+    assert dashboard.closed
+
+
+@pytest.mark.parametrize("notebook, same_thread", [(False, True), (True, False)])
+def test_outside_event_loop_only_uses_another_thread_when_it_must(notebook, same_thread):
+    """Test that tasks run in the calling thread, except inside an event loop, where they run in one without a loop."""
+    ran_in = {}
+
+    def task():
+        ran_in["thread"], ran_in["loop"] = threading.get_ident(), in_event_loop()
+
+    if notebook:
+        asyncio.run(in_notebook(ndrs._outside_event_loop, task))
+    else:
+        ndrs._outside_event_loop(task)
+    assert (ran_in["thread"] == threading.get_ident()) is same_thread
+    assert ran_in["loop"] is False

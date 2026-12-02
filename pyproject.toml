@@ -15,6 +15,7 @@ dependencies = [
   "mapclassify",
   "numpy"
 ]
+requires-python = ">= 3.11"
 authors = [
   {name = "Ashley Parr", email = "ashley.parr@protonmail.com"}
 ]
@@ -22,6 +23,19 @@ description = "GIS visualisations and spatial analysis of breast cancer data for
 readme = "README.md"
 license = "GPL-3.0"
 license-files = ["LICEN[CS]E.*"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Healthcare Industry",
+  "Topic :: Scientific/Engineering :: Medical Science Apps.",
+
+  # Supported versions
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+]
 
 [project.urls]
 Repository = "https://github.com/Siphlygon/bcviz"

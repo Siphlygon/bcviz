@@ -11,7 +11,12 @@ keeps the two geographies comparable. NDRS rounds MSOA counts to the nearest 5; 
 
 Playwright needs a browser installed once, with:
     playwright install chromium
+
+Downloads work from scripts and from Jupyter notebooks alike (see `_outside_event_loop`).
 """
+import asyncio
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -112,6 +117,18 @@ def download_incidence(
     partial = dest.with_name(dest.name + ".partial")
 
     logger.info(f"Downloading NDRS incidence ({site}, {sex}, {years}) for {len(areas)} {geography.name}s to {dest}...")
+    _outside_event_loop(lambda: _use_dashboard(ids, areas, site, sex, years, headless, partial))
+    _check_download(partial, n_areas=len(areas), site=site, sex=sex, years=years)
+    partial.replace(dest)
+    return dest
+
+
+# --- RUNNING THE BROWSER ---
+def _use_dashboard(ids: dict, areas: list[str], site: str, sex: str, years: str, headless: bool, out: Path) -> None:
+    """
+    Open the dashboard in a browser, make the selections in the controls named by `ids`, and save the table to `out`.
+    The browser is closed afterwards, even if a step fails.
+    """
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless)
         try:
@@ -128,13 +145,26 @@ def download_incidence(
             _select(page, ids["site"], [site])
             _select(page, ids["areas"], areas)
 
-            _apply_and_download(page, ids, site, partial)
+            _apply_and_download(page, ids, site, out)
         finally:
             browser.close()
 
-    _check_download(partial, n_areas=len(areas), site=site, sex=sex, years=years)
-    partial.replace(dest)
-    return dest
+
+def _outside_event_loop(task: Callable[[], None]) -> None:
+    """
+    Run `task` in this thread, or in a separate one if this thread is running an asyncio event loop.
+
+    Playwright's synchronous API refuses to start inside an event loop, and Jupyter runs one behind every notebook, so
+    from a notebook the browser is driven from a thread without one. Either way, this waits for `task` to finish and
+    raises any error from it.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:  # no event loop running here, e.g. in a script
+        task()
+        return
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(task).result()
 
 
 # --- DASHBOARD STEPS ---
