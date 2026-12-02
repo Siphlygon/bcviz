@@ -1,7 +1,6 @@
 """
 A module for working with geographical data in the bcviz project.
 """
-import os
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ from typing import overload
 import pandas as pd
 
 from ..acquire import arcgis_rest as ag
+from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
 
 # Every LAD-level geography in Greater Manchester, for use in filtering data to only include these areas. This is not
@@ -28,8 +28,8 @@ GM_DISTRICTS = {
     "Wigan": "E08000010",
 }
 
-# The name & ID of the API endpoint providing the ONS lookup table, and its local name in our project.
-GEO_LOOKUP_PATH = "data/ons_lookup.csv"
+# The name & ID of the API endpoint providing the ONS lookup table, and its file name in the data folder.
+GEO_LOOKUP_FILE = "ons_lookup.csv"
 GEO_LOOKUP_NAME = "Postcode to OA (2021) to LSOA to MSOA to LAD (May 2026) Best Fit Lookup in the UK"
 GEO_LOOKUP_ID = "2713c3a627454ff88add814226264d77"
 
@@ -94,14 +94,16 @@ def _get_geo_lookup_table() -> pd.DataFrame:
         A DataFrame where rows represent geographical areas and columns represent their properties, including their
         names and parent geography codes.
     """
-    # Download the ONS lookup table if it doesn't already exist
-    zip_path = GEO_LOOKUP_PATH + ".zip"
-    if not os.path.exists(zip_path):
-        logger = get_logger(__name__, LoggingLevels.INFO.value)
-        logger.info(f"Downloading ONS lookup table to {GEO_LOOKUP_PATH}...")
-        ag.download_item(GEO_LOOKUP_ID, GEO_LOOKUP_PATH + ".zip", expected_title=GEO_LOOKUP_NAME)
+    csv_path = paths.DATA_DIR / GEO_LOOKUP_FILE
+    zip_path = paths.DATA_DIR / (GEO_LOOKUP_FILE + ".zip")
 
-    if not os.path.exists(GEO_LOOKUP_PATH):
+    # Download the ONS lookup table if it doesn't already exist
+    if not zip_path.exists():
+        logger = get_logger(__name__, LoggingLevels.INFO.value)
+        logger.info(f"Downloading ONS lookup table to {zip_path}...")
+        ag.download_item(GEO_LOOKUP_ID, zip_path, expected_title=GEO_LOOKUP_NAME)
+
+    if not csv_path.exists():
         # Unzip the downloaded file and read it into a DataFrame, dropping unnecessary columns for file-size
         lookup_table = pd.read_csv(zip_path, compression="zip")
         lookup_table = lookup_table.drop(columns=[
@@ -109,10 +111,10 @@ def _get_geo_lookup_table() -> pd.DataFrame:
             "usertype",     # "1" is a "large user" and 0 is a "small user", purely based off Royal Mail post volume
             "ladnmw"        # the name of the LAD in Welsh; we don't need this for our purposes & blank mostly anyway
         ])
-        lookup_table.to_csv(GEO_LOOKUP_PATH, index=False)
+        lookup_table.to_csv(csv_path, index=False)
         return lookup_table
 
-    return pd.read_csv(GEO_LOOKUP_PATH)
+    return pd.read_csv(csv_path)
 
 
 class GeoHierarchy:

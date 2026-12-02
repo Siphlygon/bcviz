@@ -1,8 +1,9 @@
 """
 Shared fixtures for the bcviz test suite.
 
-Every test runs in its own empty working directory, with the network and the browser blocked, so nothing can read the
-real `data/` folder or reach ONS/NDRS by accident. Tests that need a download replace the relevant function themselves.
+Every test runs in its own empty working directory, with the data folder moved to `data/` inside it and the network and
+the browser blocked, so nothing can read the real `data/` folder or reach ONS/NDRS by accident. Tests that need a
+download replace the relevant function themselves.
 """
 import pandas as pd
 import pytest
@@ -11,6 +12,7 @@ import requests
 from bcviz.acquire import ndrs
 from bcviz.data import geography
 from bcviz.data.geography import GM_DISTRICTS, GeoHierarchy
+from bcviz.utils import paths
 
 # A district outside Greater Manchester, to check filtering keeps it out
 NON_GM_DISTRICT = ("Blackburn with Darwen", "E06000008")
@@ -22,8 +24,12 @@ def _blocked(*args, **kwargs):
 
 @pytest.fixture(autouse=True)
 def isolate(tmp_path, monkeypatch):
-    """Run in an empty directory, and make any real HTTP request or browser launch fail loudly."""
+    """
+    Run in an empty directory with the data folder at `data/` inside it (not yet made), and make any real HTTP request
+    or browser launch fail loudly.
+    """
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(requests, "get", _blocked)
     monkeypatch.setattr(requests, "post", _blocked)
     monkeypatch.setattr(ndrs, "sync_playwright", _blocked)

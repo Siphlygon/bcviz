@@ -346,10 +346,14 @@ RAW_LOOKUP = pd.DataFrame({
 
 @pytest.fixture
 def lookup_paths(tmp_path, monkeypatch):
-    """Point the lookup at tmp_path, and record calls to download it (which write RAW_LOOKUP as a zip)."""
-    csv = tmp_path / "ons_lookup.csv"
-    zipped = tmp_path / "ons_lookup.csv.zip"
-    monkeypatch.setattr(geography, "GEO_LOOKUP_PATH", str(csv))
+    """
+    Make the data folder (in tmp_path, see conftest), give the lookup's paths in it, and record calls to download the
+    lookup (which write RAW_LOOKUP as a zip).
+    """
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    csv = data_dir / "ons_lookup.csv"
+    zipped = data_dir / "ons_lookup.csv.zip"
     downloads = []
 
     def fake_download(item_id, dest, expected_title=None):
@@ -365,7 +369,7 @@ def test_lookup_is_downloaded_and_trimmed_when_absent(lookup_paths):
     csv, zipped, downloads = lookup_paths
     table = geography._get_geo_lookup_table()
 
-    assert downloads == [{"item_id": geography.GEO_LOOKUP_ID, "dest": str(zipped),
+    assert downloads == [{"item_id": geography.GEO_LOOKUP_ID, "dest": zipped,
                           "expected_title": geography.GEO_LOOKUP_NAME}]
     assert table.columns.tolist() == ["pcds", "oa21cd", "ladcd", "ladnm"]
     assert pd.read_csv(csv).columns.tolist() == ["pcds", "oa21cd", "ladcd", "ladnm"]
