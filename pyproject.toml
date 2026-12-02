@@ -9,7 +9,11 @@ dependencies = [
   "pandas",
   "geopandas",
   "requests",
-  "playwright"
+  "playwright",
+  "matplotlib",
+  "matplotlib_scalebar",
+  "mapclassify",
+  "numpy"
 ]
 authors = [
   {name = "Ashley Parr", email = "ashley.parr@protonmail.com"}
