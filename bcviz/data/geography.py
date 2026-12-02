@@ -3,6 +3,7 @@ A module for working with geographical data in the bcviz project.
 """
 import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import overload
@@ -122,22 +123,22 @@ class GeoHierarchy:
     their names and parent geography codes. This allows for easy filtering of data to only include areas within a
     specific district or geography level.
     """
-    def __init__(self, table: pd.DataFrame, filter_districts: set["str"] | None = set(GM_DISTRICTS.keys())):
+    def __init__(self, table: pd.DataFrame,
+                 filter_districts: Collection[str] | None = frozenset(GM_DISTRICTS.values())):
         """
         Set up a GeoHierarchy object with a lookup table of geographical areas. Optionally filter to only include areas
-        within Greater Manchester.
+        within some districts, by default those in Greater Manchester.
 
         Parameters
         ----------
         table : pd.DataFrame
-            A DataFrame where rows represent geographical areas and columns represent their properties.
-        filter_districts : bool, optional
-            A list of districts to filter the table to only include data for, by default only the LADs within Greater
-            Manchester. If None, will not perform any filtering.
+            A DataFrame where rows represent geographical areas and columns represent their properties, with the
+            project's column names (see `GeoLevel.code_col`).
+        filter_districts : Collection[str] | None, optional
+            The codes of the districts (LADs) to keep the areas of, e.g. {"E08000001"}; by default the ten districts of
+            Greater Manchester. If None, every area in `table` is kept.
         """
-        self.table = table
-        if filter_districts:
-            self.table = self.table[self.table["lad_name"].isin(filter_districts)]
+        self.table = table if filter_districts is None else table[table["lad_code"].isin(filter_districts)]
 
     @classmethod
     def from_ons_lookup(cls, lookup: pd.DataFrame | None = None) -> "GeoHierarchy":

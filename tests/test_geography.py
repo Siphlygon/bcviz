@@ -56,8 +56,8 @@ def test_from_ons_lookup_renames_ons_columns(hierarchy):
 ])
 def test_from_ons_lookup_handles_any_year_and_case(ons_column, ours):
     """Test that creating a GeoHierarchy from the ONS lookup table handles any year and case."""
-    table = GeoHierarchy.from_ons_lookup(pd.DataFrame({ons_column: [], "LAD22NM": []})).table
-    assert {ours, "lad_name"} <= set(table.columns)
+    table = GeoHierarchy.from_ons_lookup(pd.DataFrame({ons_column: [], "LAD22CD": []})).table
+    assert {ours, "lad_code"} <= set(table.columns)
 
 
 @pytest.mark.parametrize("column", ["pcds", "LSOA21NMW", "OBJECTID", "MSOA21CDX"])
@@ -66,7 +66,7 @@ def test_from_ons_lookup_leaves_other_columns_alone(column):
     Test that creating a GeoHierarchy from the ONS lookup table leaves other columns alone, even if similar to the
     columns that are intended to be changed.
     """
-    table = GeoHierarchy.from_ons_lookup(pd.DataFrame({column: [], "ladnm": []})).table
+    table = GeoHierarchy.from_ons_lookup(pd.DataFrame({column: [], "ladcd": []})).table
     assert column in table.columns
 
 
@@ -90,7 +90,8 @@ def test_hierarchy_can_skip_filtering(ons_lookup, non_gm_district):
 
 def test_hierarchy_can_filter_to_chosen_districts(ons_lookup):
     """Test that creating a GeoHierarchy from the ONS lookup table can filter to chosen districts if specified."""
-    table = GeoHierarchy(ons_lookup.rename(columns={"ladnm": "lad_name"}), filter_districts={"Bury", "Wigan"}).table
+    renamed = ons_lookup.rename(columns={"ladcd": "lad_code", "ladnm": "lad_name"})
+    table = GeoHierarchy(renamed, filter_districts={GM_DISTRICTS["Bury"], GM_DISTRICTS["Wigan"]}).table
     assert set(table["lad_name"]) == {"Bury", "Wigan"}
 
 
@@ -261,7 +262,7 @@ def test_get_areas_in_gm_for_districts_needs_no_table():
     Test that get_areas_in_gm returns the correct GeoAreas for districts if no table is provided, as it relies on a
     pre-defined dictionary of districts.
     """
-    empty = GeoHierarchy(pd.DataFrame({"lad_name": []}))
+    empty = GeoHierarchy(pd.DataFrame({"lad_code": []}))
     assert empty.get_areas_in_gm(GeoLevel.LAD) == [
         GeoArea(name, code, GeoLevel.LAD) for name, code in GM_DISTRICTS.items()
     ]
