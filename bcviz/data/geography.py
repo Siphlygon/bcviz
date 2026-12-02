@@ -149,6 +149,9 @@ class GeoHierarchy:
                         if column in self.table.columns]
         self.areas = self.table[area_columns].drop_duplicates(ignore_index=True)
 
+        # The name of every area at a level, by code; each level's is filled the first time it is needed
+        self._names: dict[GeoLevel, dict[str, str | None]] = {}
+
     @classmethod
     def from_ons_lookup(cls, lookup: pd.DataFrame | None = None) -> "GeoHierarchy":
         """
@@ -339,7 +342,7 @@ class GeoHierarchy:
     def to_geo_area(self, area_code: str) -> GeoArea: ...
     @overload
     def to_geo_area(self, area_code: list[str]) -> list[GeoArea]: ...
-    def to_geo_area(self, area_code):
+    def to_geo_area(self, area_code: str | list[str]) -> GeoArea | list[GeoArea]:
         """
         Converts area code(s) into a GeoArea(s) using values from the table.
 
@@ -358,25 +361,39 @@ class GeoHierarchy:
         ValueError
             If an area code cannot be identified or is not present in the table.
         """
-        geo_areas = []
-        single_value = False
-
         if isinstance(area_code, str):
-            area_code = [area_code]
-            single_value = True
-        
-        for code in area_code:
-            level = self._get_level_from_code(code)
-            rows = self.table[self.table[level.code_col] == code]
-            if rows.empty:
-                raise ValueError(f"No area found with code: {code}")
+            return self._code_to_geo_area(area_code)
+        return [self._code_to_geo_area(code) for code in area_code]
 
-            if level == GeoLevel.OA and level.name_col not in rows.columns:
-                name = None  # the ONS lookup has no OA names; GeoArea gives them a placeholder
+    def _code_to_geo_area(self, area_code: str) -> GeoArea:
+        """
+        Converts a single area code into a GeoArea; see `to_geo_area`.
+        """
+        level = self._get_level_from_code(area_code)
+        names = self._names_at(level)
+        if area_code not in names:
+            raise ValueError(f"No area found with code: {area_code}")
+        return GeoArea(name=names[area_code], code=area_code, level=level)
+
+    def _names_at(self, level: GeoLevel) -> dict[str, str | None]:
+        """
+        The name of every area at `level`, by code, made from `areas` the first time it is asked for.
+
+        Looking codes up here, rather than searching `areas` for each one, keeps `to_geo_area` fast for long lists of
+        codes. The ONS lookup has no OA names, so OAs are named None (which GeoArea replaces with a placeholder).
+
+        Raises
+        ------
+        KeyError
+            If `areas` has no code column for `level`, or no name column for a level other than OA.
+        """
+        if level not in self._names:
+            codes = self.areas[level.code_col]
+            if level == GeoLevel.OA and level.name_col not in self.areas.columns:
+                self._names[level] = dict.fromkeys(codes)
             else:
-                name = rows[level.name_col].values[0]
-            geo_areas.append(GeoArea(name=name, code=code, level=level))
-        return geo_areas if not single_value else geo_areas[0]
+                self._names[level] = dict(zip(codes, self.areas[level.name_col]))
+        return self._names[level]
 
     def get_lad_code(self, lad_name: str) -> str:
         """
