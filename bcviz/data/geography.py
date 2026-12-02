@@ -122,6 +122,11 @@ class GeoHierarchy:
     For example, in Greater Manchester, this would contain all the OAs, LSOAs, MSOAs, and LADs in the area, along with
     their names and parent geography codes. This allows for easy filtering of data to only include areas within a
     specific district or geography level.
+
+    It holds two tables, which are not meant to be changed once made:
+    - `table`: the lookup as given, which for the ONS lookup has one row per postcode, with its postcode columns
+    - `areas`: only the area code and name columns, with one row per OA. Every area query uses this, as the ONS lookup
+      repeats each OA on the row of every postcode inside it (13 rows per OA on average in Greater Manchester).
     """
     def __init__(self, table: pd.DataFrame,
                  filter_districts: Collection[str] | None = frozenset(GM_DISTRICTS.values())):
@@ -139,6 +144,10 @@ class GeoHierarchy:
             Greater Manchester. If None, every area in `table` is kept.
         """
         self.table = table if filter_districts is None else table[table["lad_code"].isin(filter_districts)]
+
+        area_columns = [column for level in GeoLevel for column in (level.code_col, level.name_col)
+                        if column in self.table.columns]
+        self.areas = self.table[area_columns].drop_duplicates(ignore_index=True)
 
     @classmethod
     def from_ons_lookup(cls, lookup: pd.DataFrame | None = None) -> "GeoHierarchy":
@@ -214,10 +223,11 @@ class GeoHierarchy:
 
         
         # Get the row corresponding to the given area code
-        row = self.table[self.table[level.code_col] == area_code]
+        row = self.areas[self.areas[level.code_col] == area_code]
         if row.empty:
             raise ValueError(f"No area found with code: {area_code}")
-        return self.to_geo_area(row[parent_level.code_col].values[0])
+        parent_code: str = row[parent_level.code_col].iloc[0]
+        return self.to_geo_area(parent_code)
 
     def areas_in(self, area_code: str, child_level: GeoLevel) -> list[GeoArea]:
         """
@@ -248,7 +258,7 @@ class GeoHierarchy:
         if not child_level < level:
             raise ValueError(f"{child_level} are not children of {level}.")
 
-        rows = self.table[self.table[level.code_col] == area_code]
+        rows = self.areas[self.areas[level.code_col] == area_code]
         if rows.empty:
             raise ValueError(f"No area found with code: {area_code}")
         return self.to_geo_area(list(set(rows[child_level.code_col].values)))

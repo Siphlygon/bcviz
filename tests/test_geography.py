@@ -95,6 +95,24 @@ def test_hierarchy_can_filter_to_chosen_districts(ons_lookup):
     assert set(table["lad_name"]) == {"Bury", "Wigan"}
 
 
+def test_hierarchy_table_keeps_every_postcode(hierarchy, ons_lookup):
+    """Test that the hierarchy's table keeps a row for every postcode in its districts, with the postcode."""
+    gm_postcodes = ons_lookup.loc[ons_lookup["ladnm"].isin(GM_DISTRICTS), "pcds"]
+    assert sorted(hierarchy.table["pcds"]) == sorted(gm_postcodes)
+
+
+def test_hierarchy_areas_have_one_row_per_oa(hierarchy, ons_lookup):
+    """
+    Test that the hierarchy's areas have only the area columns, with one row per OA, as each OA is repeated on the row
+    of every postcode inside it in the lookup.
+    """
+    assert hierarchy.areas.columns.tolist() == [
+        "oa_code", "lsoa_code", "lsoa_name", "msoa_code", "msoa_name", "lad_code", "lad_name",
+    ]
+    gm_oas = ons_lookup.loc[ons_lookup["ladnm"].isin(GM_DISTRICTS), "oa21cd"]
+    assert sorted(hierarchy.areas["oa_code"]) == sorted(gm_oas.unique())
+
+
 # --- _get_level_from_code ---
 @pytest.mark.parametrize("code, level", [
     ("E00000001", GeoLevel.OA),
