@@ -20,9 +20,8 @@ def points(codes: list[str], code_col: str) -> gpd.GeoDataFrame:
 # --- download_boundaries ---
 @pytest.fixture
 def fake_arcgis(monkeypatch):
-    """Record the services asked for, and return a sentinel frame from query_features."""
+    """Record the services asked for, and return a frame with ONS's column names from query_features."""
     calls = {"services": [], "queried": []}
-    result = points(["E02000000"], "MSOA21CD")
 
     def ons_layer_url(service, layer=None):
         calls["services"].append(service)
@@ -30,11 +29,10 @@ def fake_arcgis(monkeypatch):
 
     def query_features(url, *args, **kwargs):
         calls["queried"].append(url)
-        return result
+        return points(["E02000000"], "MSOA21CD")
 
     monkeypatch.setattr(boundaries.ag, "ons_layer_url", ons_layer_url)
     monkeypatch.setattr(boundaries.ag, "query_features", query_features)
-    calls["result"] = result
     return calls
 
 
@@ -44,9 +42,16 @@ def fake_arcgis(monkeypatch):
 ])
 def test_download_boundaries_queries_the_level_service(fake_arcgis, level, service):
     """Test that `download_boundaries` queries the correct service for the given geography level."""
-    assert boundaries.download_boundaries(level) is fake_arcgis["result"]
+    boundaries.download_boundaries(level)
     assert fake_arcgis["services"] == [service]
     assert fake_arcgis["queried"] == [f"https://example.test/{service}/0"]
+
+
+def test_download_boundaries_renames_ons_columns(fake_arcgis):
+    """Test that `download_boundaries` gives the boundaries the project's column names, keeping them geographic."""
+    downloaded = boundaries.download_boundaries(GeoLevel.MSOA)
+    assert downloaded.columns.tolist() == ["msoa_code", "geometry"]
+    assert isinstance(downloaded, gpd.GeoDataFrame)
 
 
 @pytest.mark.parametrize("level", [GeoLevel.OA, GeoLevel.LSOA])
@@ -62,35 +67,31 @@ def test_filter_to_gm_keeps_only_gm_msoas(local_lookup, gm_msoas, non_gm_distric
     """Test that `filter_to_gm` keeps only the Greater Manchester MSOAs."""
     gm_codes = gm_msoas["msoa21cd"].tolist()
     outside = local_lookup.loc[local_lookup["ladnm"] == non_gm_district[0], "msoa21cd"].unique().tolist()
-    everything = points(gm_codes + outside, "MSOA21CD")
+    everything = points(gm_codes + outside, "msoa_code")
 
     filtered = boundaries.filter_to_gm(everything, GeoLevel.MSOA)
-    assert sorted(filtered["MSOA21CD"]) == gm_codes
+    assert sorted(filtered["msoa_code"]) == gm_codes
     assert isinstance(filtered, gpd.GeoDataFrame)
     assert filtered.crs == everything.crs
 
 
 def test_filter_to_gm_keeps_only_gm_districts(local_lookup, non_gm_district):
     """Test that `filter_to_gm` keeps only the Greater Manchester LADs."""
-    everything = points([*GM_DISTRICTS.values(), non_gm_district[1]], "LAD21CD")
+    everything = points([*GM_DISTRICTS.values(), non_gm_district[1]], "lad_code")
     filtered = boundaries.filter_to_gm(everything, GeoLevel.LAD)
-    assert sorted(filtered["LAD21CD"]) == sorted(GM_DISTRICTS.values())
-
-
-@pytest.mark.parametrize("level", [GeoLevel.OA, GeoLevel.LSOA])
-def test_filter_to_gm_rejects_unsupported_levels(level):
-    """Test that `filter_to_gm` rejects unsupported geography levels."""
-    with pytest.raises(ValueError, match="Invalid geo_level"):
-        boundaries.filter_to_gm(points([], "X"), level)
+    assert sorted(filtered["lad_code"]) == sorted(GM_DISTRICTS.values())
 
 
 # --- get_all_boundaries ---
 @pytest.fixture
 def fake_pipeline(monkeypatch):
-    """Replace the download and the GM filter with fakes that record which levels they were used for."""
+    """
+    Replace the download (giving the project's column names, as the real one does) and the GM filter with fakes that
+    record which levels they were used for.
+    """
     calls = {"downloaded": [], "filtered": []}
-    frames = {GeoLevel.MSOA: points(["E02000000", "E02999999"], "MSOA21CD"),
-              GeoLevel.LAD: points(["E08000001", "E06000008"], "LAD21CD")}
+    frames = {GeoLevel.MSOA: points(["E02000000", "E02999999"], "msoa_code"),
+              GeoLevel.LAD: points(["E08000001", "E06000008"], "lad_code")}
 
     def download(level):
         calls["downloaded"].append(level)
@@ -111,10 +112,10 @@ def test_get_all_boundaries_downloads_filters_and_saves(fake_pipeline, tmp_path)
 
     assert fake_pipeline["downloaded"] == [GeoLevel.MSOA, GeoLevel.LAD]
     assert fake_pipeline["filtered"] == [GeoLevel.MSOA, GeoLevel.LAD]
-    assert msoa["MSOA21CD"].tolist() == ["E02000000"]
-    assert lad["LAD21CD"].tolist() == ["E08000001"]
-    assert gpd.read_file(tmp_path / MSOA_FILE)["MSOA21CD"].tolist() == ["E02000000"]
-    assert gpd.read_file(tmp_path / LAD_FILE)["LAD21CD"].tolist() == ["E08000001"]
+    assert msoa["msoa_code"].tolist() == ["E02000000"]
+    assert lad["lad_code"].tolist() == ["E08000001"]
+    assert gpd.read_file(tmp_path / MSOA_FILE)["msoa_code"].tolist() == ["E02000000"]
+    assert gpd.read_file(tmp_path / LAD_FILE)["lad_code"].tolist() == ["E08000001"]
 
 
 def test_get_all_boundaries_saves_to_the_data_folder_by_default(fake_pipeline, tmp_path):
@@ -132,16 +133,19 @@ def test_get_all_boundaries_can_skip_gm_filter(fake_pipeline, tmp_path):
 
 
 def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pipeline, tmp_path):
-    """Test that `get_all_boundaries` reads existing files instead of downloading if they are present."""
+    """
+    Test that `get_all_boundaries` reads existing files instead of downloading if they are present, giving them the
+    project's column names if they were saved with ONS's.
+    """
     msoa_path = tmp_path / MSOA_FILE
     points(["E02000123"], "MSOA21CD").to_file(msoa_path)
     saved = msoa_path.read_bytes()
 
     msoa, lad = boundaries.get_all_boundaries(data_dir=tmp_path)
     assert fake_pipeline["downloaded"] == [GeoLevel.LAD]
-    assert msoa["MSOA21CD"].tolist() == ["E02000123"]  # still first, so callers can pair results with levels
+    assert msoa["msoa_code"].tolist() == ["E02000123"]  # still first, so callers can pair results with levels
     assert msoa.crs.to_epsg() == 27700
-    assert lad["LAD21CD"].tolist() == ["E08000001"]
+    assert lad["lad_code"].tolist() == ["E08000001"]
     assert msoa_path.read_bytes() == saved
 
 
@@ -152,5 +156,5 @@ def test_get_all_boundaries_with_both_files_saved_downloads_nothing(fake_pipelin
 
     msoa, lad = boundaries.get_all_boundaries(data_dir=tmp_path)
     assert fake_pipeline["downloaded"] == []
-    assert msoa["MSOA21CD"].tolist() == ["E02000123"]
-    assert lad["LAD21CD"].tolist() == ["E08000001"]
+    assert msoa["msoa_code"].tolist() == ["E02000123"]
+    assert lad["lad_code"].tolist() == ["E08000001"]
