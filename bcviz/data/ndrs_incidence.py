@@ -3,12 +3,12 @@ This is a module which uses the download machinery in ndrs.py to collect the app
 incidence visualisations at the MSOA and LAD level, making necessary cleaning and corrections for smooth joining later
 in the program.
 """
-import os
 from pathlib import Path
 
 import pandas as pd
 
 from ..acquire import ndrs
+from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
 from .geography import GeoHierarchy, GeoLevel
 
@@ -185,33 +185,31 @@ def read_incidence(csv_path: str | Path) -> pd.DataFrame:
     return pd.read_csv(csv_path, dtype={"count": "Int64", **flags})
 
 
-def get_bc_incidence(msoa_path: str | Path = "data/gm_msoa_bc_incidence.csv",
-                     lad_path: str | Path = "data/gm_lad_bc_incidence.csv",
-                     years: str = "2018-2022") -> list[pd.DataFrame]:
+def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> list[pd.DataFrame]:
     """
     Run all the functions in this module, resulting in a final, cleaned, pivoted breast cancer incidence table for each
-    geography.
+    geography, saved as 'gm_<level>_bc_incidence.csv' in `data_dir`.
 
     A table already saved at its path is read from there instead of being downloaded again (whatever `years` it was
     made for), so the result always holds both tables.
 
     Parameters
     ----------
-    msoa_path : str | Path
-        The path to save the MSOA-level incidence table to.
-    lad_path : str | Path
-        The path to save the LAD-level incidence table to.
     years : str
         The 5-year pool to download incidence data for.
-    
+    data_dir : Path | None, optional
+        The folder to save the tables in, by default the project's data folder (`paths.DATA_DIR`).
+
     Returns
     -------
     list[pd.DataFrame]
         The final, cleaned, pivoted breast cancer incidence tables, MSOA first then LAD.
     """
+    directory = paths.DATA_DIR if data_dir is None else data_dir
     results = []
-    for path, level in zip([msoa_path, lad_path], [GeoLevel.MSOA, GeoLevel.LAD]):
-        if os.path.exists(path):
+    for level in (GeoLevel.MSOA, GeoLevel.LAD):
+        path = directory / f"gm_{level.name.lower()}_bc_incidence.csv"
+        if path.exists():
             logger.info(f"{path} already exists, reading it instead of downloading")
             results.append(read_incidence(path))
             continue
@@ -226,8 +224,4 @@ def get_bc_incidence(msoa_path: str | Path = "data/gm_msoa_bc_incidence.csv",
 
 
 if __name__ == "__main__":
-    get_bc_incidence(
-        msoa_path = "data/gm_msoa_bc_incidence.csv",
-        lad_path = "data/gm_lad_bc_incidence.csv",
-        years = "2018-2022"
-    )
+    get_bc_incidence(years="2018-2022")

@@ -197,7 +197,11 @@ def test_download_rejects_unsupported_year_bands(fake_download, level, years):
 
 
 # --- get_bc_incidence ---
-LAD_ROWS = ndrs_rows("E08000001", "Bolton", "1069", ("142.8", "134.4", "151.6", "NA"),
+# The names `get_bc_incidence` saves each geography's table under, in its data folder
+MSOA_FILE = "gm_msoa_bc_incidence.csv"
+LAD_FILE = "gm_lad_bc_incidence.csv"
+
+LAD_ROWS =ndrs_rows("E08000001", "Bolton", "1069", ("142.8", "134.4", "151.6", "NA"),
                      ("151.2", "142.3", "160.6", "NA"))
 
 
@@ -208,6 +212,7 @@ def fake_raw_download(monkeypatch):
 
     def download(level, dest, years):
         calls.append((level, years))
+        dest.parent.mkdir(parents=True, exist_ok=True)  # as the real download does
         write_ndrs_csv(dest, MSOA_ROWS if level == GeoLevel.MSOA else LAD_ROWS)
         return dest
 
@@ -217,8 +222,8 @@ def fake_raw_download(monkeypatch):
 
 def test_get_bc_incidence_replaces_raw_files_with_pivoted_tables(fake_raw_download, tmp_path):
     """Test that `get_bc_incidence` replaces raw files (tables) with pivoted tables."""
-    msoa_path, lad_path = tmp_path / "msoa.csv", tmp_path / "lad.csv"
-    msoa, lad = inc.get_bc_incidence(msoa_path, lad_path, years="2015-2019")
+    msoa_path, lad_path = tmp_path / MSOA_FILE, tmp_path / LAD_FILE
+    msoa, lad = inc.get_bc_incidence(years="2015-2019", data_dir=tmp_path)
 
     assert fake_raw_download == [(GeoLevel.MSOA, "2015-2019"), (GeoLevel.LAD, "2015-2019")]
     assert msoa.columns.tolist() == ["msoa_code", "msoa_name", *PIVOTED_COLUMNS]
@@ -227,15 +232,22 @@ def test_get_bc_incidence_replaces_raw_files_with_pivoted_tables(fake_raw_downlo
     assert pd.read_csv(lad_path)["lad_name"].tolist() == ["Bolton"]
 
 
+def test_get_bc_incidence_saves_to_the_data_folder_by_default(fake_raw_download, tmp_path):
+    """Test that `get_bc_incidence` saves to the project's data folder (here in tmp_path, see conftest)."""
+    inc.get_bc_incidence()
+    assert (tmp_path / "data" / MSOA_FILE).exists()
+    assert (tmp_path / "data" / LAD_FILE).exists()
+
+
 def test_get_bc_incidence_reads_existing_files_instead_of_downloading(fake_raw_download, tmp_path):
     """Test that `get_bc_incidence` reads existing files instead of downloading new ones."""
-    msoa_path, lad_path = tmp_path / "msoa.csv", tmp_path / "lad.csv"
-    first_msoa, _ = inc.get_bc_incidence(msoa_path, lad_path)
+    msoa_path, lad_path = tmp_path / MSOA_FILE, tmp_path / LAD_FILE
+    first_msoa, _ = inc.get_bc_incidence(data_dir=tmp_path)
     lad_path.unlink()
     saved = msoa_path.read_text()
     fake_raw_download.clear()
 
-    msoa, lad = inc.get_bc_incidence(msoa_path, lad_path)
+    msoa, lad = inc.get_bc_incidence(data_dir=tmp_path)
     assert fake_raw_download == [(GeoLevel.LAD, "2018-2022")]
     pd.testing.assert_frame_equal(msoa, first_msoa)  # still first, and typed as if just made
     assert lad["lad_name"].tolist() == ["Bolton"]

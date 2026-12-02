@@ -5,6 +5,10 @@ from shapely.geometry import Point
 from bcviz.data import boundaries
 from bcviz.data.geography import GM_DISTRICTS, GeoLevel
 
+# The names `get_all_boundaries` saves each geography under, in its data folder
+MSOA_FILE = "gm_msoa_boundaries.gpkg"
+LAD_FILE = "gm_lad_boundaries.gpkg"
+
 
 def points(codes: list[str], code_col: str) -> gpd.GeoDataFrame:
     """A boundary-like frame with one point per code, in British National Grid."""
@@ -103,31 +107,37 @@ def fake_pipeline(monkeypatch):
 
 def test_get_all_boundaries_downloads_filters_and_saves(fake_pipeline, tmp_path):
     """Test that `get_all_boundaries` downloads, filters, and saves the boundaries correctly using known codes."""
-    msoa_path, lad_path = tmp_path / "msoa.gpkg", tmp_path / "lad.gpkg"
-    msoa, lad = boundaries.get_all_boundaries(msoa_path, lad_path)
+    msoa, lad = boundaries.get_all_boundaries(data_dir=tmp_path)
 
     assert fake_pipeline["downloaded"] == [GeoLevel.MSOA, GeoLevel.LAD]
     assert fake_pipeline["filtered"] == [GeoLevel.MSOA, GeoLevel.LAD]
     assert msoa["MSOA21CD"].tolist() == ["E02000000"]
     assert lad["LAD21CD"].tolist() == ["E08000001"]
-    assert gpd.read_file(msoa_path)["MSOA21CD"].tolist() == ["E02000000"]
-    assert gpd.read_file(lad_path)["LAD21CD"].tolist() == ["E08000001"]
+    assert gpd.read_file(tmp_path / MSOA_FILE)["MSOA21CD"].tolist() == ["E02000000"]
+    assert gpd.read_file(tmp_path / LAD_FILE)["LAD21CD"].tolist() == ["E08000001"]
+
+
+def test_get_all_boundaries_saves_to_the_data_folder_by_default(fake_pipeline, tmp_path):
+    """Test that `get_all_boundaries` saves to the project's data folder (here in tmp_path, see conftest), making it."""
+    boundaries.get_all_boundaries()
+    assert (tmp_path / "data" / MSOA_FILE).exists()
+    assert (tmp_path / "data" / LAD_FILE).exists()
 
 
 def test_get_all_boundaries_can_skip_gm_filter(fake_pipeline, tmp_path):
     """Test that `get_all_boundaries` can skip the Greater Manchester filter if turned off in the call."""
-    msoa, lad = boundaries.get_all_boundaries(tmp_path / "msoa.gpkg", tmp_path / "lad.gpkg", gm_only=False)
+    msoa, lad = boundaries.get_all_boundaries(gm_only=False, data_dir=tmp_path)
     assert fake_pipeline["filtered"] == []
     assert len(msoa) == 2 and len(lad) == 2
 
 
 def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pipeline, tmp_path):
     """Test that `get_all_boundaries` reads existing files instead of downloading if they are present."""
-    msoa_path, lad_path = tmp_path / "msoa.gpkg", tmp_path / "lad.gpkg"
+    msoa_path = tmp_path / MSOA_FILE
     points(["E02000123"], "MSOA21CD").to_file(msoa_path)
     saved = msoa_path.read_bytes()
 
-    msoa, lad = boundaries.get_all_boundaries(msoa_path, lad_path)
+    msoa, lad = boundaries.get_all_boundaries(data_dir=tmp_path)
     assert fake_pipeline["downloaded"] == [GeoLevel.LAD]
     assert msoa["MSOA21CD"].tolist() == ["E02000123"]  # still first, so callers can pair results with levels
     assert msoa.crs.to_epsg() == 27700
@@ -137,11 +147,10 @@ def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pip
 
 def test_get_all_boundaries_with_both_files_saved_downloads_nothing(fake_pipeline, tmp_path):
     """Test that `get_all_boundaries` does not download if both files are already present."""
-    msoa_path, lad_path = tmp_path / "msoa.gpkg", tmp_path / "lad.gpkg"
-    points(["E02000123"], "MSOA21CD").to_file(msoa_path)
-    points(["E08000001"], "LAD21CD").to_file(lad_path)
+    points(["E02000123"], "MSOA21CD").to_file(tmp_path / MSOA_FILE)
+    points(["E08000001"], "LAD21CD").to_file(tmp_path / LAD_FILE)
 
-    msoa, lad = boundaries.get_all_boundaries(msoa_path, lad_path)
+    msoa, lad = boundaries.get_all_boundaries(data_dir=tmp_path)
     assert fake_pipeline["downloaded"] == []
     assert msoa["MSOA21CD"].tolist() == ["E02000123"]
     assert lad["LAD21CD"].tolist() == ["E08000001"]

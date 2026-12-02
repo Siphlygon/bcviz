@@ -2,12 +2,12 @@
 This is a module to use the arcgis_rest infrastructure to obtain relevant boundary data for the geographies of interest
 in Greater Manchester.
 """
-import os
 from pathlib import Path
 
 import geopandas as gpd
 
 from ..acquire import arcgis_rest as ag
+from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
 from .geography import GeoHierarchy, GeoLevel
 
@@ -78,46 +78,42 @@ def filter_to_gm(boundaries: gpd.GeoDataFrame, geo_level: GeoLevel) -> gpd.GeoDa
     return boundaries[boundaries[code_col].isin(area_codes)]
 
 
-def get_all_boundaries(msoa_path: str | Path = "data/gm_msoa_boundaries.gpkg",
-                       lad_path: str | Path = "data/gm_lad_boundaries.gpkg",
-                       gm_only: bool = True) -> list[gpd.GeoDataFrame]:
+def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> list[gpd.GeoDataFrame]:
     """
-    This function downloads all the boundaries for the geographies of interest and saves them to disk.
+    This function downloads all the boundaries for the geographies of interest and saves them to disk, as
+    'gm_<level>_boundaries.gpkg' in `data_dir`.
 
     Boundaries already saved at their path are read from there instead of being downloaded again (as they were saved,
     whatever `gm_only` is now), so the result always holds both geographies.
 
     Parameters
     ----------
-    msoa_path : str | Path
-        The path to save the MSOA boundaries to.
-    lad_path : str | Path
-        The path to save the LAD boundaries to.
     gm_only : bool, optional
         Whether to filter the boundaries to only include Greater Manchester, by default True
-    
+    data_dir : Path | None, optional
+        The folder to save the boundaries in, by default the project's data folder (`paths.DATA_DIR`).
+
     Returns
     -------
     list[gpd.GeoDataFrame]
         The boundaries for each geography, MSOA first then LAD.
     """
+    directory = paths.DATA_DIR if data_dir is None else data_dir
     results = []
-    for path, level in zip([msoa_path, lad_path], [GeoLevel.MSOA, GeoLevel.LAD]):
-        if os.path.exists(path):
+    for level in (GeoLevel.MSOA, GeoLevel.LAD):
+        path = directory / f"gm_{level.name.lower()}_boundaries.gpkg"
+        if path.exists():
             logger.info(f"{path} already exists, reading it instead of downloading")
             results.append(gpd.read_file(path))
             continue
 
         boundaries = download_boundaries(level)
         if gm_only: boundaries = filter_to_gm(boundaries, level)
+        directory.mkdir(parents=True, exist_ok=True)
         boundaries.to_file(path)
         results.append(boundaries)
     return results
 
 
 if __name__ == "__main__":
-    get_all_boundaries(
-        msoa_path="data/gm_msoa_boundaries.gpkg",
-        lad_path="data/gm_lad_boundaries.gpkg",
-        gm_only=True
-    )
+    get_all_boundaries(gm_only=True)
