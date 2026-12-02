@@ -332,8 +332,10 @@ def choropleth(ax: Axes,
 
 
 if __name__ == "__main__":
-    msoa = gpd.read_file("data/gm_msoa_bc_incidence_joined.gpkg")
-    lad = gpd.read_file("data/gm_lad_boundaries.gpkg")
+    from ..utils import paths
+
+    msoa = gpd.read_file(paths.DATA_DIR / "gm_msoa_bc_incidence_joined.gpkg")
+    lad = gpd.read_file(paths.DATA_DIR / "gm_lad_boundaries.gpkg")
     fig, ax = plt.subplots(figsize=(8, 8))
     choropleth(
         ax=ax,
@@ -346,4 +348,4 @@ if __name__ == "__main__":
         cb_orientation="horizontal",
         margin=0.0
     )
-    fig.savefig("msoa_asr.png", dpi=300, bbox_inches="tight")
+    fig.savefig(paths.ROOT / "msoa_asr.png", dpi=300, bbox_inches="tight")

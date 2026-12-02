@@ -83,6 +83,7 @@ def join_to_boundaries(boundaries: gpd.GeoDataFrame, data: pd.DataFrame, level: 
 if __name__ == "__main__":
     # Example usage
     from . import boundaries, ndrs_incidence
+    from ..utils import paths
 
     geo_boundaries = boundaries.get_all_boundaries()
     geo_boundaries = [standardise_columns(boundary) for boundary in geo_boundaries]
@@ -90,4 +91,4 @@ if __name__ == "__main__":
     bc_incidences = ndrs_incidence.get_bc_incidence()
     for geo_boundary, bc_incidence, level in zip(geo_boundaries, bc_incidences, [GeoLevel.MSOA, GeoLevel.LAD]):
         joined = join_to_boundaries(geo_boundary, bc_incidence, level)
-        joined.to_file(f"data/gm_{level.name.lower()}_bc_incidence_joined.gpkg")
+        joined.to_file(paths.DATA_DIR / f"gm_{level.name.lower()}_bc_incidence_joined.gpkg")

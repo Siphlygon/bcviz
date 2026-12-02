@@ -337,26 +337,25 @@ def _wait_for_option(page: Page, select_id: str, value: str) -> None:
 
 
 if __name__ == "__main__":
-    # Example usage
+    # Example usage, downloading Bolton's MSOAs into a temporary folder that is removed afterwards
+    import tempfile
+
     from . import ndrs
     from ..data.geography import GeoLevel, GeoHierarchy
-    import os
 
     geoh = GeoHierarchy.from_ons_lookup()
     bolton_code = geoh.get_lad_code("Bolton")
     msoas = geoh.areas_in(bolton_code, GeoLevel.MSOA)
     msoa_names = [msoa.name for msoa in msoas]
 
-    ndrs.download_incidence(
-        geography = GeoLevel.MSOA,
-        areas = msoa_names,
-        dest = "bc-viz/acquire/temp.csv",
-        site = "Breast",
-        sex = "Females",
-        years = "2018-2022",
-        headless = True
-    )
-
-    temp = pd.read_csv("bc-viz/acquire/temp.csv")
-    print(temp.head())
-    os.remove("bc-viz/acquire/temp.csv")
+    with tempfile.TemporaryDirectory() as folder:
+        saved = ndrs.download_incidence(
+            geography = GeoLevel.MSOA,
+            areas = msoa_names,
+            dest = Path(folder) / "bolton_msoas.csv",
+            site = "Breast",
+            sex = "Females",
+            years = "2018-2022",
+            headless = True
+        )
+        print(pd.read_csv(saved).head())
