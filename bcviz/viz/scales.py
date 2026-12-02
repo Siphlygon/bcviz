@@ -6,6 +6,10 @@ agree. Passing the same scale to several maps makes the same colour mean the sam
 
 Currently only supports a classified scheme, but is intended to eventually also support continuous data.
 """
+# Keeps type hints as text rather than running them. Before Python 3.14, `pd.Series[float]` would otherwise be run when
+# each function is defined and fail, as pandas' Series can only be subscripted by type checkers (via pandas-stubs).
+from __future__ import annotations
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -56,7 +60,7 @@ class ClassedScale:
 
         Parameters
         ----------
-        values : Sequence[float]
+        values : pd.Series[float]
             The values on which to set the scale for.
         scheme : str, optional
             The scheme on how to define the clsses. Default is "quantiles", which equally divides the scale from min to
@@ -73,8 +77,15 @@ class ClassedScale:
         -------
         ClassedScale
             An instance of ClassedScale initialised with the given parameters.
+
+        Raises
+        ------
+        ValueError
+            If `values` has no values once missing ones are dropped.
         """
         values = values.astype(float).dropna()
+        if values.empty:
+            raise ValueError("Cannot make a scale from data with no values (all missing or empty)")
         classifier = mapclassify.classify(values.to_numpy(), scheme, k=k)
         edges = (float(values.min()), *map(float, classifier.bins))
         return cls(
@@ -118,11 +129,12 @@ class ClassedScale:
         Raises
         ------
         ValueError
-            If there are less than two edges or the edges are out of order. Also if the number of colours in the colour
-            map does not match the number of classes specified.
+            If there are less than two edges, any are missing (NaN), or they are out of order. Also if the number of
+            colours in the colour map does not match the number of classes specified.
         """
-        if len(self.edges) < 2 or list(self.edges) != sorted(self.edges):
-            raise ValueError(f"Edges must be at least two values in increasing order, got {self.edges}")
+        # NaN needs its own check: every comparison with NaN is False, so it passes the sorted() check unnoticed
+        if len(self.edges) < 2 or np.isnan(self.edges).any() or list(self.edges) != sorted(self.edges):
+            raise ValueError(f"Edges must be at least two numbers in increasing order, got {self.edges}")
         if self.cmap.N != self.k:
             raise ValueError(f"{self.k} classes need {self.k} colours, got {self.cmap.N}")
 
@@ -164,7 +176,7 @@ class ClassedScale:
             raise ValueError(f"{outside.sum()} values are missing or outside {self.edges[0]}-{self.edges[-1]}")
         return np.digitize(numbers, self.edges[1:-1], right=True)
 
-    def colours(self, values: Sequence[float]) -> np.ndarray:
+    def colours(self, values: pd.Series[float]) -> np.ndarray:
         """
         Get the RGBA colour corresponding to each value's class of a set of values.
 
@@ -172,7 +184,7 @@ class ClassedScale:
 
         Parameters
         ----------
-        values : Sequence[float]
+        values : pd.Series[float]
             A set of values to get colours for.
 
         Returns
