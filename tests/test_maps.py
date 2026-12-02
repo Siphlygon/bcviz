@@ -5,11 +5,11 @@ how the result looks; `test_choropleth_saves_to_a_file` renders one map end to e
 from pathlib import Path
 
 import geopandas as gpd
-import matplotlib.patheffects as patheffects
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from geopandas.testing import assert_geodataframe_equal
+from matplotlib import patheffects
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.colors import BoundaryNorm, to_rgba, to_rgba_array
@@ -20,8 +20,8 @@ from bcviz.viz.maps import (
     MISSING_LABEL,
     MISSING_STYLE,
     add_colorbar,
-    add_labels,
     add_legend,
+    add_polygon_labels,
     choropleth,
     draw_boundaries,
     draw_classed,
@@ -141,7 +141,7 @@ def test_add_labels_writes_each_name_at_the_visual_centre_of_its_area(ax, distri
     Test that each area gets its name, in the order of the data, centred on the point inside the area furthest from
     its edges (750 m for these 1500 x 2000 m districts, to within the search's precision of 1% of the short side).
     """
-    labels = add_labels(ax, districts, "lad_name")
+    labels = add_polygon_labels(ax, districts, "lad_name")
     assert [label.get_text() for label in labels] == ["West", "East"]
     for label, district in zip(labels, districts.geometry):
         centre = Point(label.get_position())
@@ -156,7 +156,7 @@ def test_add_labels_keeps_a_label_inside_an_area_whose_centroid_is_outside(ax):
     """Test that a U-shaped area, whose centroid falls in the gap of the U, still gets its label inside it."""
     u_shape = box(0, 0, 3000, 3000).difference(box(1000, 1000, 2000, 3000))
     assert not u_shape.contains(u_shape.centroid)
-    (label,) = add_labels(ax, gpd.GeoDataFrame({"name": ["U"]}, geometry=[u_shape], crs="EPSG:27700"), "name")
+    (label,) = add_polygon_labels(ax, gpd.GeoDataFrame({"name": ["U"]}, geometry=[u_shape], crs="EPSG:27700"), "name")
     assert u_shape.contains(Point(label.get_position()))
 
 
@@ -164,26 +164,27 @@ def test_add_labels_puts_an_area_in_several_parts_on_its_largest_part(ax):
     """Test that an area with an island is labelled on its mainland."""
     mainland, island = box(0, 0, 3000, 3000), box(5000, 0, 5500, 500)
     areas = gpd.GeoDataFrame({"name": ["Area"]}, geometry=[MultiPolygon([island, mainland])], crs="EPSG:27700")
-    (label,) = add_labels(ax, areas, "name")
+    (label,) = add_polygon_labels(ax, areas, "name")
     assert mainland.contains(Point(label.get_position()))
 
 
 def test_add_labels_puts_a_label_for_a_point_on_the_point(ax):
     """Test that points (e.g. hospitals), which have no inside to centre on, are labelled where they are."""
     sites = gpd.GeoDataFrame({"name": ["Hospital"]}, geometry=[Point(1200, 800)], crs="EPSG:27700")
-    (label,) = add_labels(ax, sites, "name")
+    (label,) = add_polygon_labels(ax, sites, "name")
     assert label.get_position() == pytest.approx((1200, 800))
 
 
 def test_add_labels_skips_areas_without_text(ax, districts):
     """Test that an area with no value in the column gets no label, rather than "None" or "nan"."""
     unnamed = districts.assign(lad_name=["West", None])
-    assert [label.get_text() for label in add_labels(ax, unnamed, "lad_name")] == ["West"]
+    assert [label.get_text() for label in add_polygon_labels(ax, unnamed, "lad_name")] == ["West"]
 
 
 def test_add_labels_have_a_halo_and_kwargs_override_the_defaults(ax, districts):
     """Test that labels are outlined so they read over any fill, and that keyword arguments change their style."""
-    plain, styled = add_labels(ax, districts, "lad_name"), add_labels(ax, districts, "lad_name", fontweight="normal")
+    plain, styled = add_polygon_labels(ax,districts, "lad_name"),\
+              add_polygon_labels(ax, districts, "lad_name", fontweight="normal")
     assert isinstance(plain[0].get_path_effects()[0], patheffects.withStroke)
     assert plain[0].get_fontweight() == "bold"
     assert styled[0].get_fontweight() == "normal"
@@ -192,7 +193,7 @@ def test_add_labels_have_a_halo_and_kwargs_override_the_defaults(ax, districts):
 def test_add_labels_rejects_an_unknown_column(ax, districts):
     """Test that a column not in the data is a clear error."""
     with pytest.raises(ValueError, match="'LAD21NM' not in GeoDataFrame"):
-        add_labels(ax, districts, "LAD21NM")
+        add_polygon_labels(ax, districts, "LAD21NM")
 
 
 # --- add_colorbar ---
@@ -343,7 +344,7 @@ def test_choropleth_with_a_legend(ax, areas, scale):
 def test_choropleth_draws_boundaries_on_top(ax, areas, districts, scale):
     """Test that boundaries are drawn after (so over) the filled areas."""
     choropleth(ax, areas, "asr_rate", scale, boundaries=districts)
-    assert len(ax.collections) == 3
+    assert len(ax.collections) == 4  # choropleth also draws boundaries for the geo data frame so it's 4 in total
     assert isinstance(ax.collections[-1], LineCollection)
 
 
