@@ -4,6 +4,7 @@ designed to use small-steps that easily allow for different types of maps to be 
 
     fills       draw_classed           polygons coloured by a scale (see scales.py)
     overlays    draw_boundaries        outlines, e.g. districts over MSOAs
+                add_labels             text at the visual centre of each polygon, e.g. district names
     keys        add_colorbar           a stepped colorbar for a scale
                 add_legend             a legend from any handles, e.g. scale.handles() and missing_handle()
     furniture   finish                 axis off, scale bar, title
@@ -15,12 +16,17 @@ from typing import Literal
 
 import geopandas as gpd
 import matplotlib.pyplot as plt
+from matplotlib import patheffects
 from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
 from matplotlib.colorbar import Colorbar
 from matplotlib.legend import Legend
 from matplotlib.patches import Patch
+from matplotlib.text import Text
 from matplotlib_scalebar.scalebar import ScaleBar
+from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import polylabel
 
 from ..utils.logger import LoggingLevels, get_logger
 from .scales import ClassedScale
@@ -79,7 +85,7 @@ def draw_classed(ax: Axes,
 
 
 # --- OVERLAYS ---
-def draw_boundaries(ax: Axes, gdf: gpd.GeoDataFrame, color: str = "black", linewidth: float = 0.8) -> Axes:
+def draw_boundaries(ax: Axes, gdf: gpd.GeoDataFrame, color: str = "black", linewidth: float = 0.9) -> Axes:
     """
     Draw the outlines of `gdf`'s polygons, unfilled (i.e., no colour).
     
@@ -92,7 +98,7 @@ def draw_boundaries(ax: Axes, gdf: gpd.GeoDataFrame, color: str = "black", linew
     color : str, optional
         Colour of the boundaries, by default "black".
     linewidth : float, optional
-        Width of the boundaries, by default 0.8.
+        Width of the boundaries, by default 0.9.
 
     Returns
     -------
@@ -101,6 +107,81 @@ def draw_boundaries(ax: Axes, gdf: gpd.GeoDataFrame, color: str = "black", linew
     """
     gdf.boundary.plot(ax=ax, color=color, linewidth=linewidth)
     return ax
+
+
+def add_polygon_labels(ax: Axes,
+                       gdf: gpd.GeoDataFrame,
+                       column: str,
+                       fontsize: float = 8,
+                       color: str = "#222222",
+                       halo: float = 1.0,
+                       **kwargs) -> list[Text]:
+    """
+    Write each polygon's value in `column` (e.g. its name) at the polygon's visual centre, with a white halo around the
+    text so it can be read over any fill colour.
+
+    The visual centre is the point inside the polygon furthest from its edges, so a label always sits inside its area,
+    even for oddly shaped polygons whose centroid falls outside them. Polygons with no value in `column` get no label.
+
+    Parameters
+    ----------
+    ax : Axes
+        Matplotlib Axes to draw on.
+    gdf : gpd.GeoDataFrame
+        A GeoDataFrame containing the polygons to label.
+    column : str
+        Column of `gdf` holding the text for each polygon, e.g. "LAD21NM".
+    fontsize : float, optional
+        Size of the text in points, by default 8.
+    color : str, optional
+        Colour of the text, by default a near-black "#222222".
+    halo : float, optional
+        Width of the white outline around the text in points, by default 1.0; 0 for none.
+    **kwargs
+        Additional keyword arguments to pass to `Axes.text`, overriding the defaults (e.g. fontweight="normal").
+
+    Returns
+    -------
+    list[Text]
+        The labels, in the order of `gdf`. One can be moved by hand with e.g. `labels[2].set_position((x, y))`, in the
+        map's coordinates (metres on the British National Grid).
+
+    Raises
+    ------
+    ValueError
+        If `column` is not present in `gdf`.
+    """
+    if column not in gdf.columns:
+        raise ValueError(f"Column {column!r} not in GeoDataFrame")
+    style = {
+        "ha": "center",
+        "va": "center",
+        "fontsize": fontsize,
+        "fontweight": "bold",
+        "color": color,
+        "path_effects": [patheffects.withStroke(linewidth=halo, foreground="white")],
+        **kwargs
+    }
+    labelled = gdf[gdf[column].notna()]
+    labels = []
+    for text, area in zip(labelled[column], labelled.geometry):
+        centre = _visual_centre(area)
+        labels.append(ax.text(centre.x, centre.y, str(text), **style))
+    return labels
+
+
+def _visual_centre(area: BaseGeometry) -> Point:
+    """
+    The point inside `area` furthest from its edges (its "pole of inaccessibility"), where a label has the most room.
+    For an area in several parts, e.g. one with islands, the visual centre of its largest part.
+    """
+    if isinstance(area, MultiPolygon):
+        return _visual_centre(max(area.geoms, key=lambda part: part.area))
+    if not isinstance(area, Polygon):
+        return area.representative_point()  # e.g. points or lines, which have no inside to find the centre of
+    min_x, min_y, max_x, max_y = area.bounds
+    # How precisely to search, as a share of the area's size, so it works in any units (metres, degrees)
+    return polylabel(area, tolerance=min(max_x - min_x, max_y - min_y) / 100)
 
 
 # --- KEYS ---
@@ -185,6 +266,7 @@ def choropleth(ax: Axes,
                column: str,
                scale: ClassedScale, *,
                boundaries: gpd.GeoDataFrame | None = None,
+               boundary_labels: str | None = None,
                key: Literal["colorbar", "legend"] = "colorbar",
                title: str | None = None,
                margin: float | None = 0.0,
@@ -206,10 +288,14 @@ def choropleth(ax: Axes,
         scale to several maps to make them comparable.
     boundaries : gpd.GeoDataFrame | None
         Outlines to draw on top, e.g. districts.
+    boundary_labels : str | None
+        Column of `boundaries` to label each of its areas with, e.g. "LAD21NM" for district names (see `add_labels`).
     key : "colorbar" or "legend"
         How to show the classes.
     title : str | None
         Title of the map.
+    margin : float | None
+        Padding around the map, as a share of its size (see `finish`); None keeps matplotlib's default of 5%.
     cb_orientation : "horizontal" or "vertical"
         Orientation of the colorbar.
 
@@ -222,11 +308,18 @@ def choropleth(ax: Axes,
         raise ValueError(f"Column {column!r} not in GeoDataFrame")
     if key not in ("colorbar", "legend"):
         raise ValueError(f"key must be 'colorbar' or 'legend', not {key!r}")
+    if boundary_labels is not None and (boundaries is None or boundary_labels not in boundaries.columns):
+        raise ValueError(f"boundary_labels must be a column of boundaries, got {boundary_labels!r}")
 
     logger.info(f"Plotting map of {column}...")
+    # Draw area values and give a faint border to distinguish neighbours of the same class.
     draw_classed(ax=ax, gdf=gdf, column=column, scale=scale)
+    draw_boundaries(ax=ax, gdf=gdf, color="darkgray", linewidth=0.5)
+
     if boundaries is not None:
         draw_boundaries(ax=ax, gdf=boundaries)
+        if boundary_labels is not None:
+            add_polygon_labels(ax=ax, gdf=boundaries, column=boundary_labels)
 
     missing = [missing_handle()] if gdf[column].isna().any() else []
     if key == "colorbar":
@@ -248,6 +341,7 @@ if __name__ == "__main__":
         column="asr_rate",
         scale=ClassedScale.from_data(msoa["asr_rate"],label="ASR per 100,000"),
         boundaries=lad,
+        boundary_labels="LAD21NM",
         title="Breast cancer incidence in Greater Manchester, females, 2018-2022",
         cb_orientation="horizontal",
         margin=0.0

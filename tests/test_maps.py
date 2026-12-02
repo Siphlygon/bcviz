@@ -5,6 +5,7 @@ how the result looks; `test_choropleth_saves_to_a_file` renders one map end to e
 from pathlib import Path
 
 import geopandas as gpd
+import matplotlib.patheffects as patheffects
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -13,12 +14,13 @@ from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.colors import BoundaryNorm, to_rgba, to_rgba_array
 from matplotlib_scalebar.scalebar import ScaleBar
-from shapely.geometry import box
+from shapely.geometry import MultiPolygon, Point, box
 
 from bcviz.viz.maps import (
     MISSING_LABEL,
     MISSING_STYLE,
     add_colorbar,
+    add_labels,
     add_legend,
     choropleth,
     draw_boundaries,
@@ -131,6 +133,66 @@ def test_draw_boundaries_draws_unfilled_outlines(ax, districts):
     assert isinstance(outlines, LineCollection)
     assert len(outlines.get_paths()) == 2
     np.testing.assert_allclose(to_rgba_array(outlines.get_color()), [to_rgba("red")])
+
+
+# --- add_labels ---
+def test_add_labels_writes_each_name_at_the_visual_centre_of_its_area(ax, districts):
+    """
+    Test that each area gets its name, in the order of the data, centred on the point inside the area furthest from
+    its edges (750 m for these 1500 x 2000 m districts, to within the search's precision of 1% of the short side).
+    """
+    labels = add_labels(ax, districts, "lad_name")
+    assert [label.get_text() for label in labels] == ["West", "East"]
+    for label, district in zip(labels, districts.geometry):
+        centre = Point(label.get_position())
+        assert district.contains(centre)
+        assert district.exterior.distance(centre) == pytest.approx(750, abs=15)
+    assert all(label.get_horizontalalignment() == "center" for label in labels)
+    assert all(label.get_verticalalignment() == "center" for label in labels)
+    assert list(ax.texts) == labels
+
+
+def test_add_labels_keeps_a_label_inside_an_area_whose_centroid_is_outside(ax):
+    """Test that a U-shaped area, whose centroid falls in the gap of the U, still gets its label inside it."""
+    u_shape = box(0, 0, 3000, 3000).difference(box(1000, 1000, 2000, 3000))
+    assert not u_shape.contains(u_shape.centroid)
+    (label,) = add_labels(ax, gpd.GeoDataFrame({"name": ["U"]}, geometry=[u_shape], crs="EPSG:27700"), "name")
+    assert u_shape.contains(Point(label.get_position()))
+
+
+def test_add_labels_puts_an_area_in_several_parts_on_its_largest_part(ax):
+    """Test that an area with an island is labelled on its mainland."""
+    mainland, island = box(0, 0, 3000, 3000), box(5000, 0, 5500, 500)
+    areas = gpd.GeoDataFrame({"name": ["Area"]}, geometry=[MultiPolygon([island, mainland])], crs="EPSG:27700")
+    (label,) = add_labels(ax, areas, "name")
+    assert mainland.contains(Point(label.get_position()))
+
+
+def test_add_labels_puts_a_label_for_a_point_on_the_point(ax):
+    """Test that points (e.g. hospitals), which have no inside to centre on, are labelled where they are."""
+    sites = gpd.GeoDataFrame({"name": ["Hospital"]}, geometry=[Point(1200, 800)], crs="EPSG:27700")
+    (label,) = add_labels(ax, sites, "name")
+    assert label.get_position() == pytest.approx((1200, 800))
+
+
+def test_add_labels_skips_areas_without_text(ax, districts):
+    """Test that an area with no value in the column gets no label, rather than "None" or "nan"."""
+    unnamed = districts.assign(lad_name=["West", None])
+    assert [label.get_text() for label in add_labels(ax, unnamed, "lad_name")] == ["West"]
+
+
+def test_add_labels_have_a_halo_and_kwargs_override_the_defaults(ax, districts):
+    """Test that labels are outlined so they read over any fill, and that keyword arguments change their style."""
+    plain, styled = add_labels(ax, districts, "lad_name"), add_labels(ax, districts, "lad_name", fontweight="normal")
+    assert isinstance(plain[0].get_path_effects()[0], patheffects.withStroke)
+    assert plain[0].get_fontweight() == "bold"
+    assert styled[0].get_fontweight() == "normal"
+
+
+def test_add_labels_rejects_an_unknown_column(ax, districts):
+    """Test that a column not in the data is a clear error."""
+    with pytest.raises(ValueError, match="'LAD21NM' not in GeoDataFrame"):
+        add_labels(ax, districts, "LAD21NM")
 
 
 # --- add_colorbar ---
@@ -285,6 +347,25 @@ def test_choropleth_draws_boundaries_on_top(ax, areas, districts, scale):
     assert isinstance(ax.collections[-1], LineCollection)
 
 
+def test_choropleth_labels_the_boundaries(ax, areas, districts, scale):
+    """Test that boundary_labels writes each boundary area's name, and that there are no labels without it."""
+    choropleth(ax, areas, "asr_rate", scale, boundaries=districts, boundary_labels="lad_name")
+    assert [text.get_text() for text in ax.texts] == ["West", "East"]
+    _, unlabelled_ax = plt.subplots()
+    choropleth(unlabelled_ax, areas, "asr_rate", scale, boundaries=districts)
+    assert not unlabelled_ax.texts
+
+
+@pytest.mark.parametrize("with_boundaries, boundary_labels", [(False, "lad_name"), (True, "LAD21NM")])
+def test_choropleth_rejects_labels_not_in_the_boundaries_before_drawing(ax, areas, districts, scale,
+                                                                        with_boundaries, boundary_labels):
+    """Test that labels without boundaries, or from a column the boundaries don't have, are an error before drawing."""
+    with pytest.raises(ValueError, match="boundary_labels must be a column of boundaries"):
+        choropleth(ax, areas, "asr_rate", scale, boundaries=districts if with_boundaries else None,
+                   boundary_labels=boundary_labels)
+    assert not ax.collections
+
+
 def test_choropleth_fills_the_axes_by_default(ax, areas, scale):
     """Test that the map isn't padded unless asked."""
     choropleth(ax, areas, "asr_rate", scale)
@@ -314,6 +395,7 @@ def test_choropleth_rejects_an_unknown_key_before_drawing(ax, areas, scale):
 def test_choropleth_saves_to_a_file(areas, districts, scale):
     """Test that a full map renders and saves; the scale bar and layout only run when the figure is drawn."""
     figure, map_ax = plt.subplots()
-    choropleth(map_ax, areas, "asr_rate", scale, boundaries=districts, title="Breast cancer incidence")
+    choropleth(map_ax, areas, "asr_rate", scale, boundaries=districts, boundary_labels="lad_name",
+               title="Breast cancer incidence")
     figure.savefig("map.png", dpi=50, bbox_inches="tight")
     assert Path("map.png").stat().st_size > 0
