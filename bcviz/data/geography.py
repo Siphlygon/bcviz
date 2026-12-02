@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import overload
 
+import geopandas as gpd
 import pandas as pd
 
 from ..acquire import arcgis_rest as ag
@@ -81,6 +82,39 @@ class GeoArea:
 
     def __str__(self):
         return f"name: {self.name}, code: {self.code}, level: {self.level}"
+
+
+@overload
+def standardise_columns(table: gpd.GeoDataFrame) -> gpd.GeoDataFrame: ...
+@overload
+def standardise_columns(table: pd.DataFrame) -> pd.DataFrame: ...
+def standardise_columns(table):
+    """
+    Rename ONS-style code/name columns (e.g. MSOA21CD, ladnm) to the project's names (msoa_code, lad_name).
+
+    Every table from ONS (the lookup, boundaries) goes through this as it comes in, so that all tables share the same
+    names. ONS puts the year of the geography in its names, which is dropped. Names already changed are left alone, so
+    a table can safely go through this twice.
+
+    Parameters
+    ----------
+    table : pd.DataFrame | gpd.GeoDataFrame
+        The table to rename columns in.
+
+    Returns
+    -------
+    pd.DataFrame | gpd.GeoDataFrame
+        The table with renamed columns
+    """
+    rename = {}
+    for column in table.columns:
+        # Split the column name into its base name ("lsoa") and kind ("cd" for code or "nm" for name), ignoring any
+        # year suffixes.
+        match = re.fullmatch(r"(OA|LSOA|MSOA|LAD)\d*(CD|NM)", column, flags=re.IGNORECASE)
+        if match:
+            level = GeoLevel[match.group(1).upper()]
+            rename[column] = level.code_col if match.group(2).upper() == "CD" else level.name_col
+    return table.rename(columns=rename)
 
 
 def _get_geo_lookup_table() -> pd.DataFrame:
@@ -173,20 +207,8 @@ class GeoHierarchy:
         GeoHierarchy
             A GeoHierarchy object representing the nested geographical hierarchy.
         """
-        if lookup is None:
-            lookup = _get_geo_lookup_table()
-
-        # Tables downloaded from ONS will have specific years attached to the column names, so we need to strip those
-        # off & rename the columns to get the standard column names we expect.
-        rename = {}
-        for column in lookup.columns:
-            # Split the column name into its base name ("lsoa") and kind ("cd" for code or "nm" for name), ignoring any
-            # year suffixes.
-            match = re.fullmatch(r"(OA|LSOA|MSOA|LAD)\d*(CD|NM)", column, flags=re.IGNORECASE)
-            if match:
-                level, kind = GeoLevel[match.group(1).upper()], match.group(2).upper()
-                rename[column] = level.code_col if kind == "CD" else level.name_col
-        return cls(lookup.rename(columns=rename))
+        table = _get_geo_lookup_table() if lookup is None else lookup
+        return cls(standardise_columns(table))
 
 
     # --- RETRIEVE INFORMATION ---

@@ -1,8 +1,10 @@
+import geopandas as gpd
 import pandas as pd
 import pytest
+from shapely.geometry import Point
 
 from bcviz.data import geography
-from bcviz.data.geography import GM_DISTRICTS, GeoArea, GeoHierarchy, GeoLevel
+from bcviz.data.geography import GM_DISTRICTS, GeoArea, GeoHierarchy, GeoLevel, standardise_columns
 
 # One known area from `ons_lookup` at each level, all inside Bolton
 BOLTON = "E08000001"
@@ -40,11 +42,12 @@ def test_geo_area_without_name_is_named_oa():
     assert GeoArea(name=None, code=BOLTON_OA, level=GeoLevel.OA).name == "OA"
 
 
-# --- building a GeoHierarchy ---
-def test_from_ons_lookup_renames_ons_columns(hierarchy):
-    """Test that creating a GeoHierarchy from the ONS lookup table renames the columns correctly."""
-    assert hierarchy.table.columns.tolist() == [
-        "pcds", "oa_code", "lsoa_code", "msoa_code", "lad_code", "lsoa_name", "msoa_name", "lad_name",
+# --- standardise_columns ---
+def test_standardise_columns_renames_ons_columns():
+    """Test that standardise_columns renames ONS columns to the correct names."""
+    table = pd.DataFrame(columns=["MSOA21CD", "MSOA21NM", "LAD22CD", "ladnm", "oa11cd", "LSOA21NM"])
+    assert standardise_columns(table).columns.tolist() == [
+        "msoa_code", "msoa_name", "lad_code", "lad_name", "oa_code", "lsoa_name",
     ]
 
 
@@ -54,20 +57,48 @@ def test_from_ons_lookup_renames_ons_columns(hierarchy):
     ("Lsoa11Nm", "lsoa_name"),
     ("OA21CD", "oa_code"),
 ])
-def test_from_ons_lookup_handles_any_year_and_case(ons_column, ours):
-    """Test that creating a GeoHierarchy from the ONS lookup table handles any year and case."""
-    table = GeoHierarchy.from_ons_lookup(pd.DataFrame({ons_column: [], "LAD22CD": []})).table
-    assert {ours, "lad_code"} <= set(table.columns)
+def test_standardise_columns_handles_any_year_and_case(ons_column, ours):
+    """Test that standardise_columns handles any year and case."""
+    assert standardise_columns(pd.DataFrame(columns=[ons_column])).columns.tolist() == [ours]
 
 
-@pytest.mark.parametrize("column", ["pcds", "LSOA21NMW", "OBJECTID", "MSOA21CDX"])
-def test_from_ons_lookup_leaves_other_columns_alone(column):
+@pytest.mark.parametrize("column", ["pcds", "OBJECTID", "BNG_E", "LSOA21NMW", "MSOA21CDX", "Shape__Area", "geometry"])
+def test_standardise_columns_leaves_other_columns_alone(column):
     """
-    Test that creating a GeoHierarchy from the ONS lookup table leaves other columns alone, even if similar to the
-    columns that are intended to be changed.
+    Test that standardise_columns leaves other columns alone, even if similar to the columns that are intended to be.
     """
-    table = GeoHierarchy.from_ons_lookup(pd.DataFrame({column: [], "ladcd": []})).table
-    assert column in table.columns
+    assert standardise_columns(pd.DataFrame(columns=[column])).columns.tolist() == [column]
+
+
+def test_standardise_columns_leaves_project_names_alone():
+    """Test that standardise_columns leaves names it has already changed alone, so tables can go through it twice."""
+    table = pd.DataFrame(columns=["msoa_code", "msoa_name", "lad_code", "lad_name"])
+    assert standardise_columns(table).columns.tolist() == ["msoa_code", "msoa_name", "lad_code", "lad_name"]
+
+
+def test_standardise_columns_keeps_geodataframe_and_geometry():
+    """Test that standardise_columns keeps a GeoDataFrame and geometry column if present."""
+    gdf = gpd.GeoDataFrame({"MSOA21CD": ["E02000001"]}, geometry=[Point(1, 2)], crs="EPSG:27700")
+    out = standardise_columns(gdf)
+    assert isinstance(out, gpd.GeoDataFrame)
+    assert out.columns.tolist() == ["msoa_code", "geometry"]
+    assert out.crs == gdf.crs
+    assert out.geometry.iloc[0] == Point(1, 2)
+
+
+def test_standardise_columns_does_not_modify_input():
+    """Test that standardise_columns does not modify the input DataFrame."""
+    table = pd.DataFrame(columns=["MSOA21CD"])
+    standardise_columns(table)
+    assert table.columns.tolist() == ["MSOA21CD"]
+
+
+# --- building a GeoHierarchy ---
+def test_from_ons_lookup_renames_ons_columns(hierarchy):
+    """Test that creating a GeoHierarchy from the ONS lookup table renames the columns correctly."""
+    assert hierarchy.table.columns.tolist() == [
+        "pcds", "oa_code", "lsoa_code", "msoa_code", "lad_code", "lsoa_name", "msoa_name", "lad_name",
+    ]
 
 
 def test_from_ons_lookup_reads_local_lookup_when_none_given(local_lookup):
