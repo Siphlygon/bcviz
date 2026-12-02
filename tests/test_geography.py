@@ -274,6 +274,14 @@ def test_areas_in_can_return_oas(hierarchy):
     ]
 
 
+def test_areas_in_returns_areas_in_code_order(ons_lookup):
+    """Test that areas_in returns areas in order of their codes, whatever order the lookup lists them in."""
+    reversed_lookup = GeoHierarchy.from_ons_lookup(ons_lookup.iloc[::-1])
+    codes = [area.code for area in reversed_lookup.areas_in(BOLTON, GeoLevel.OA)]
+    assert codes == sorted(codes)
+    assert len(codes) == 8
+
+
 # --- get_areas_in_gm ---
 def test_get_areas_in_gm_for_districts_needs_no_table():
     """

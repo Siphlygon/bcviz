@@ -246,7 +246,7 @@ class GeoHierarchy:
         Returns
         -------
         list[GeoArea]
-            A list of GeoArea all of `child_level` who have `area_code` as a parent.
+            A list of GeoArea all of `child_level` who have `area_code` as a parent, in order of their codes.
 
         Raises
         ------
@@ -264,7 +264,9 @@ class GeoHierarchy:
         rows = self.areas[self.areas[level.code_col] == area_code]
         if rows.empty:
             raise ValueError(f"No area found with code: {area_code}")
-        return self.to_geo_area(list(set(rows[child_level.code_col].values)))
+        # Sorted, so the areas come back in the same order every run
+        child_codes: list[str] = sorted(rows[child_level.code_col].unique())
+        return self.to_geo_area(child_codes)
 
     def get_areas_in_gm(self, geo_level: GeoLevel) -> list[GeoArea]:
         """
