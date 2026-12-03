@@ -5,7 +5,7 @@ from shapely.geometry import Point
 from bcviz.data import boundaries
 from bcviz.data.geography import GM_DISTRICTS, GeoLevel
 
-# The names `get_all_boundaries` saves each geography under, in its data folder
+# The names `get_all_boundaries` saves each geography under, in its data folder (with `gm_only`, as by default)
 MSOA_FILE = "gm_msoa_boundaries.gpkg"
 LAD_FILE = "gm_lad_boundaries.gpkg"
 
@@ -166,6 +166,19 @@ def test_get_all_boundaries_can_download_every_area(fake_pipeline, hierarchy, tm
     everywhere = boundaries.get_all_boundaries(hierarchy, gm_only=False, data_dir=tmp_path)
     assert fake_pipeline["downloaded"] == [(GeoLevel.MSOA, None), (GeoLevel.LAD, None)]
     assert len(everywhere[GeoLevel.MSOA]) == 2 and len(everywhere[GeoLevel.LAD]) == 2
+    assert len(gpd.read_file(tmp_path / "all_msoa_boundaries.gpkg")) == 2
+    assert len(gpd.read_file(tmp_path / "all_lad_boundaries.gpkg")) == 2
+
+
+def test_get_all_boundaries_keeps_gm_and_all_area_files_apart(fake_pipeline, hierarchy, tmp_path):
+    """Test that `get_all_boundaries` doesn't read GM's saved boundaries when asked for every area, or the reverse."""
+    gm = boundaries.get_all_boundaries(hierarchy, data_dir=tmp_path)
+    everywhere = boundaries.get_all_boundaries(hierarchy, gm_only=False, data_dir=tmp_path)
+    gm_again = boundaries.get_all_boundaries(hierarchy, data_dir=tmp_path)
+
+    assert [codes is None for _, codes in fake_pipeline["downloaded"]] == [False, False, True, True]
+    assert len(everywhere[GeoLevel.MSOA]) == 2
+    assert gm_again[GeoLevel.MSOA]["msoa_code"].tolist() == gm[GeoLevel.MSOA]["msoa_code"].tolist() == ["E02000000"]
 
 
 def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pipeline, hierarchy, tmp_path):

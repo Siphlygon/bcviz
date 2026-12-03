@@ -197,9 +197,9 @@ def test_download_rejects_unsupported_year_bands(hierarchy, fake_download, level
 
 
 # --- get_bc_incidence ---
-# The names `get_bc_incidence` saves each geography's table under, in its data folder
-MSOA_FILE = "gm_msoa_bc_incidence.csv"
-LAD_FILE = "gm_lad_bc_incidence.csv"
+# The names `get_bc_incidence` saves each geography's table under for its default years, in its data folder
+MSOA_FILE = "gm_msoa_bc_incidence_2018-2022.csv"
+LAD_FILE = "gm_lad_bc_incidence_2018-2022.csv"
 
 
 def raw_file(level: GeoLevel, years: str = "2018-2022") -> str:
@@ -231,7 +231,8 @@ def fake_raw_download(monkeypatch, hierarchy):
 
 def test_get_bc_incidence_saves_pivoted_tables_and_keeps_the_downloads(fake_raw_download, hierarchy, tmp_path):
     """Test that `get_bc_incidence` saves pivoted tables, keeping NDRS's downloads as they were in their own files."""
-    msoa_path, lad_path = tmp_path / MSOA_FILE, tmp_path / LAD_FILE
+    msoa_path = tmp_path / "gm_msoa_bc_incidence_2015-2019.csv"
+    lad_path = tmp_path / "gm_lad_bc_incidence_2015-2019.csv"
     tables = inc.get_bc_incidence(hierarchy, years="2015-2019", data_dir=tmp_path)
     msoa, lad = tables[GeoLevel.MSOA], tables[GeoLevel.LAD]
 
@@ -291,6 +292,18 @@ def test_get_bc_incidence_downloads_again_for_other_years(fake_raw_download, hie
 
     inc.get_bc_incidence(hierarchy, years="2015-2019", data_dir=tmp_path)
     assert fake_raw_download == [(GeoLevel.MSOA, "2015-2019"), (GeoLevel.LAD, "2015-2019")]
+
+
+def test_get_bc_incidence_does_not_read_tables_made_for_other_years(fake_raw_download, hierarchy, tmp_path):
+    """Test that `get_bc_incidence` makes new tables for other years, rather than reading ones saved for the default."""
+    inc.get_bc_incidence(hierarchy, data_dir=tmp_path)
+    saved = (tmp_path / MSOA_FILE).read_text()
+    fake_raw_download.clear()
+
+    inc.get_bc_incidence(hierarchy, years="2015-2019", data_dir=tmp_path)
+    assert fake_raw_download == [(GeoLevel.MSOA, "2015-2019"), (GeoLevel.LAD, "2015-2019")]
+    assert (tmp_path / "gm_msoa_bc_incidence_2015-2019.csv").exists()
+    assert (tmp_path / MSOA_FILE).read_text() == saved
 
 
 def test_get_bc_incidence_keeps_the_download_when_making_the_table_fails(fake_raw_download, hierarchy, tmp_path):

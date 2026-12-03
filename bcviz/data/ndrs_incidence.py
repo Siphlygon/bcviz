@@ -192,13 +192,13 @@ def get_bc_incidence(hierarchy: GeoHierarchy, years: str = "2018-2022",
                      data_dir: Path | None = None) -> dict[GeoLevel, pd.DataFrame]:
     """
     Run all the functions in this module, resulting in a final, cleaned, pivoted breast cancer incidence table for each
-    geography, saved as 'gm_<level>_bc_incidence.csv' in `data_dir`.
+    geography, saved as 'gm_<level>_bc_incidence_<years>.csv' in `data_dir`.
 
-    NDRS's file is kept as downloaded, as 'ndrs/gm_<level>_bc_incidence_<years>.csv' in `data_dir`. A table that is
-    missing but whose download is there is made from it, without opening the dashboard again.
+    NDRS's file is kept as downloaded, under the same name in the 'ndrs' folder of `data_dir`. A table that is missing
+    but whose download is there is made from it, without opening the dashboard again.
 
-    A table already saved at its path is read from there instead of being downloaded again (whatever `years` it was
-    made for), so the result always holds both tables.
+    A table already saved at its path is read from there instead of being downloaded again, so the result always holds
+    both tables.
 
     Parameters
     ----------
@@ -218,14 +218,15 @@ def get_bc_incidence(hierarchy: GeoHierarchy, years: str = "2018-2022",
     directory = paths.DATA_DIR if data_dir is None else data_dir
     results: dict[GeoLevel, pd.DataFrame] = {}
     for level in (GeoLevel.MSOA, GeoLevel.LAD):
-        path = directory / f"gm_{level.name.lower()}_bc_incidence.csv"
+        name = f"gm_{level.name.lower()}_bc_incidence_{years}.csv"
+        path = directory / name
         if path.exists():
             logger.info(f"{path} already exists, reading it instead of downloading")
             results[level] = read_incidence(path)
             continue
 
         # The same path the notebook downloads to, so either can use the other's download
-        raw_path = directory / "ndrs" / f"gm_{level.name.lower()}_bc_incidence_{years}.csv"
+        raw_path = directory / "ndrs" / name
         if raw_path.exists():
             logger.info(f"{raw_path} already exists, making the table from it instead of downloading")
         else:

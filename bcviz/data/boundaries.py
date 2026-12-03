@@ -97,10 +97,10 @@ def get_all_boundaries(hierarchy: GeoHierarchy, gm_only: bool = True,
                        data_dir: Path | None = None) -> dict[GeoLevel, gpd.GeoDataFrame]:
     """
     This function downloads all the boundaries for the geographies of interest and saves them to disk, as
-    'gm_<level>_boundaries.gpkg' in `data_dir`.
+    'gm_<level>_boundaries.gpkg' in `data_dir` (or 'all_<level>_boundaries.gpkg' for every area, without `gm_only`).
 
-    Boundaries already saved at their path are read from there instead of being downloaded again (as they were saved,
-    whatever `gm_only` is now), so the result always holds both geographies.
+    Boundaries already saved at their path are read from there instead of being downloaded again, so the result always
+    holds both geographies.
 
     Parameters
     ----------
@@ -118,9 +118,10 @@ def get_all_boundaries(hierarchy: GeoHierarchy, gm_only: bool = True,
         The boundaries for each geography (MSOA and LAD), by level.
     """
     directory = paths.DATA_DIR if data_dir is None else data_dir
+    scope = "gm" if gm_only else "all"
     results: dict[GeoLevel, gpd.GeoDataFrame] = {}
     for level in (GeoLevel.MSOA, GeoLevel.LAD):
-        path = directory / f"gm_{level.name.lower()}_boundaries.gpkg"
+        path = directory / f"{scope}_{level.name.lower()}_boundaries.gpkg"
         if path.exists():
             logger.info(f"{path} already exists, reading it instead of downloading")
             # Files saved before boundaries were renamed on download, or by other code, may still have ONS's names
