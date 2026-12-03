@@ -34,13 +34,16 @@ MISSING_MARKERS = ["[u]", "NA"]
 # Start a logger
 logger = get_logger("bcviz.data.ndrs_incidence", LoggingLevels.INFO)
 
-def download_all_bc_incidence(geo_level: GeoLevel, dest: str | Path, years: str) -> Path:
+def download_all_bc_incidence(hierarchy: GeoHierarchy, geo_level: GeoLevel, dest: str | Path, years: str) -> Path:
     """
     Downloads all breast cancer incidence data for the specified `geo_level` to `dest`, given the specific choice
     of `years`.
 
     Parameters
     ----------
+    hierarchy : GeoHierarchy
+        The lookup of areas to find Greater Manchester's in. Load it once, with `GeoHierarchy.from_ons_lookup()`, and
+        pass it to each step that needs it.
     geo_level : GeoLevel
         The specific GeoLevel to download all breast cancer incidence data for, must be GeoLevel.MSOA or GeoLevel.LAD.
     dest : str | Path
@@ -65,9 +68,8 @@ def download_all_bc_incidence(geo_level: GeoLevel, dest: str | Path, years: str)
     if years not in ALLOWED_YEARS_MSOA:
         raise ValueError(f"Must choose a valid 5-year range for {geo_level.name}s, one of {ALLOWED_YEARS_MSOA}.")
 
-    geo_h = GeoHierarchy.from_ons_lookup()
-    areas = geo_h.get_areas_in_gm(geo_level)
-    area_names = [area.name for area in areas]
+    # MSOAs and districts always have names (only Output Areas don't), so this keeps every area
+    area_names = [area.name for area in hierarchy.get_areas_in_gm(geo_level) if area.name is not None]
 
     return ndrs.download_incidence(
         geography=geo_level,
@@ -186,7 +188,8 @@ def read_incidence(csv_path: str | Path) -> pd.DataFrame:
     return pd.read_csv(csv_path, dtype={"count": "Int64", **flags})
 
 
-def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> dict[GeoLevel, pd.DataFrame]:
+def get_bc_incidence(hierarchy: GeoHierarchy, years: str = "2018-2022",
+                     data_dir: Path | None = None) -> dict[GeoLevel, pd.DataFrame]:
     """
     Run all the functions in this module, resulting in a final, cleaned, pivoted breast cancer incidence table for each
     geography, saved as 'gm_<level>_bc_incidence.csv' in `data_dir`.
@@ -199,6 +202,9 @@ def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> 
 
     Parameters
     ----------
+    hierarchy : GeoHierarchy
+        The lookup of areas to find Greater Manchester's in. Load it once, with `GeoHierarchy.from_ons_lookup()`, and
+        pass it to each step that needs it.
     years : str
         The 5-year pool to download incidence data for.
     data_dir : Path | None, optional
@@ -224,7 +230,7 @@ def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> 
             logger.info(f"{raw_path} already exists, making the table from it instead of downloading")
         else:
             logger.info(f"Downloading {level.name} incidence data for {years} to {raw_path}")
-            download_all_bc_incidence(level, raw_path, years)
+            download_all_bc_incidence(hierarchy, level, raw_path, years)
         clean_df = clean_incidence(raw_path, level)
         final_df = pivot_age_rates(clean_df, level)
         with write_atomically(path) as partial:
@@ -234,4 +240,4 @@ def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> 
 
 
 if __name__ == "__main__":
-    get_bc_incidence(years="2018-2022")
+    get_bc_incidence(GeoHierarchy.from_ons_lookup(), years="2018-2022")

@@ -53,9 +53,11 @@ if __name__ == "__main__":
     # Example usage
     from . import boundaries, ndrs_incidence
     from ..utils import paths
+    from .geography import GeoHierarchy
 
-    geo_boundaries = boundaries.get_all_boundaries()
-    bc_incidences = ndrs_incidence.get_bc_incidence()
+    hierarchy = GeoHierarchy.from_ons_lookup()  # loaded once, for both steps
+    geo_boundaries = boundaries.get_all_boundaries(hierarchy)
+    bc_incidences = ndrs_incidence.get_bc_incidence(hierarchy)
     for level, geo_boundary in geo_boundaries.items():
         joined = join_to_boundaries(geo_boundary, bc_incidences[level], level)
         joined.to_file(paths.DATA_DIR / f"gm_{level.name.lower()}_bc_incidence_joined.gpkg")

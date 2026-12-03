@@ -13,9 +13,6 @@ LAD_FILE = "gm_lad_boundaries.gpkg"
 ONS_FIELDS = {"MSOA_2021_EW_BFE_V8_RUC": ["MSOA21CD", "MSOA21NM", "LAT", "LONG", "RUC21CD"],
               "Local_Authority_Districts_December_2021_UK_BFC_2022": ["LAD21CD", "LAD21NM", "LAT", "LONG"]}
 
-# The codes `fake_pipeline` gives as Greater Manchester's
-GM_CODES = {GeoLevel.MSOA: ["E02000000"], GeoLevel.LAD: ["E08000001"]}
-
 
 def points(codes: list[str], code_col: str) -> gpd.GeoDataFrame:
     """A boundary-like frame with one point per code, in British National Grid."""
@@ -105,22 +102,22 @@ def test_download_boundaries_rejects_unsupported_levels(fake_arcgis, level):
 
 
 # --- get_gm_codes ---
-def test_get_gm_codes_for_msoas(local_lookup, gm_msoas):
+def test_get_gm_codes_for_msoas(hierarchy, gm_msoas):
     """Test that `get_gm_codes` gives the codes of the Greater Manchester MSOAs, and no others."""
-    assert sorted(boundaries.get_gm_codes(GeoLevel.MSOA)) == gm_msoas["msoa21cd"].tolist()
+    assert sorted(boundaries.get_gm_codes(hierarchy, GeoLevel.MSOA)) == gm_msoas["msoa21cd"].tolist()
 
 
-def test_get_gm_codes_for_districts(local_lookup):
+def test_get_gm_codes_for_districts(hierarchy):
     """Test that `get_gm_codes` gives the codes of the Greater Manchester LADs."""
-    assert sorted(boundaries.get_gm_codes(GeoLevel.LAD)) == sorted(GM_DISTRICTS.values())
+    assert sorted(boundaries.get_gm_codes(hierarchy, GeoLevel.LAD)) == sorted(GM_DISTRICTS.values())
 
 
 # --- get_all_boundaries ---
 @pytest.fixture
 def fake_pipeline(monkeypatch):
     """
-    Replace the download (filtering like the server, and giving the project's column names, as the real one does) and
-    the GM codes with fakes, recording the levels and codes downloaded.
+    Replace the download with a fake that filters like the server and gives the project's column names, as the real
+    one does, recording the levels and codes downloaded. Its areas outside GM are E02999999 and E06000008.
     """
     calls = {"downloaded": []}
     everywhere = {GeoLevel.MSOA: points(["E02000000", "E02999999"], "msoa_code"),
@@ -132,47 +129,46 @@ def fake_pipeline(monkeypatch):
         return areas if codes is None else areas[areas[level.code_col].isin(codes)]
 
     monkeypatch.setattr(boundaries, "download_boundaries", download)
-    monkeypatch.setattr(boundaries, "get_gm_codes", lambda level: GM_CODES[level])
     return calls
 
 
-def test_get_all_boundaries_downloads_gm_and_saves(fake_pipeline, tmp_path):
+def test_get_all_boundaries_downloads_gm_and_saves(fake_pipeline, hierarchy, tmp_path):
     """Test that `get_all_boundaries` downloads only the Greater Manchester boundaries, and saves them."""
-    saved = boundaries.get_all_boundaries(data_dir=tmp_path)
+    saved = boundaries.get_all_boundaries(hierarchy, data_dir=tmp_path)
     msoa, lad = saved[GeoLevel.MSOA], saved[GeoLevel.LAD]
 
     assert list(saved) == [GeoLevel.MSOA, GeoLevel.LAD]
-    assert fake_pipeline["downloaded"] == [(GeoLevel.MSOA, GM_CODES[GeoLevel.MSOA]),
-                                           (GeoLevel.LAD, GM_CODES[GeoLevel.LAD])]
+    assert fake_pipeline["downloaded"] == [(level, boundaries.get_gm_codes(hierarchy, level))
+                                           for level in (GeoLevel.MSOA, GeoLevel.LAD)]
     assert msoa["msoa_code"].tolist() == ["E02000000"]
     assert lad["lad_code"].tolist() == ["E08000001"]
     assert gpd.read_file(tmp_path / MSOA_FILE)["msoa_code"].tolist() == ["E02000000"]
     assert gpd.read_file(tmp_path / LAD_FILE)["lad_code"].tolist() == ["E08000001"]
 
 
-def test_get_all_boundaries_names_each_saved_layer_after_its_file(fake_pipeline, tmp_path):
+def test_get_all_boundaries_names_each_saved_layer_after_its_file(fake_pipeline, hierarchy, tmp_path):
     """Test that `get_all_boundaries` names each file's layer after the file, as if it were written there directly."""
-    boundaries.get_all_boundaries(data_dir=tmp_path)
+    boundaries.get_all_boundaries(hierarchy, data_dir=tmp_path)
     assert gpd.list_layers(tmp_path / MSOA_FILE)["name"].tolist() == ["gm_msoa_boundaries"]
     assert gpd.list_layers(tmp_path / LAD_FILE)["name"].tolist() == ["gm_lad_boundaries"]
     assert sorted(file.name for file in tmp_path.iterdir()) == [LAD_FILE, MSOA_FILE]
 
 
-def test_get_all_boundaries_saves_to_the_data_folder_by_default(fake_pipeline, tmp_path):
+def test_get_all_boundaries_saves_to_the_data_folder_by_default(fake_pipeline, hierarchy, tmp_path):
     """Test that `get_all_boundaries` saves to the project's data folder (here in tmp_path, see conftest), making it."""
-    boundaries.get_all_boundaries()
+    boundaries.get_all_boundaries(hierarchy)
     assert (tmp_path / "data" / MSOA_FILE).exists()
     assert (tmp_path / "data" / LAD_FILE).exists()
 
 
-def test_get_all_boundaries_can_download_every_area(fake_pipeline, tmp_path):
+def test_get_all_boundaries_can_download_every_area(fake_pipeline, hierarchy, tmp_path):
     """Test that `get_all_boundaries` downloads every area, not just Greater Manchester's, if turned off in the call."""
-    everywhere = boundaries.get_all_boundaries(gm_only=False, data_dir=tmp_path)
+    everywhere = boundaries.get_all_boundaries(hierarchy, gm_only=False, data_dir=tmp_path)
     assert fake_pipeline["downloaded"] == [(GeoLevel.MSOA, None), (GeoLevel.LAD, None)]
     assert len(everywhere[GeoLevel.MSOA]) == 2 and len(everywhere[GeoLevel.LAD]) == 2
 
 
-def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pipeline, tmp_path):
+def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pipeline, hierarchy, tmp_path):
     """
     Test that `get_all_boundaries` reads existing files instead of downloading if they are present, giving them the
     project's column names if they were saved with ONS's.
@@ -181,7 +177,7 @@ def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pip
     points(["E02000123"], "MSOA21CD").to_file(msoa_path)
     saved = msoa_path.read_bytes()
 
-    result = boundaries.get_all_boundaries(data_dir=tmp_path)
+    result = boundaries.get_all_boundaries(hierarchy, data_dir=tmp_path)
     msoa, lad = result[GeoLevel.MSOA], result[GeoLevel.LAD]
     assert [level for level, _ in fake_pipeline["downloaded"]] == [GeoLevel.LAD]
     assert msoa["msoa_code"].tolist() == ["E02000123"]
@@ -190,12 +186,12 @@ def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pip
     assert msoa_path.read_bytes() == saved
 
 
-def test_get_all_boundaries_with_both_files_saved_downloads_nothing(fake_pipeline, tmp_path):
+def test_get_all_boundaries_with_both_files_saved_downloads_nothing(fake_pipeline, hierarchy, tmp_path):
     """Test that `get_all_boundaries` does not download if both files are already present."""
     points(["E02000123"], "MSOA21CD").to_file(tmp_path / MSOA_FILE)
     points(["E08000001"], "LAD21CD").to_file(tmp_path / LAD_FILE)
 
-    result = boundaries.get_all_boundaries(data_dir=tmp_path)
+    result = boundaries.get_all_boundaries(hierarchy, data_dir=tmp_path)
     msoa, lad = result[GeoLevel.MSOA], result[GeoLevel.LAD]
     assert fake_pipeline["downloaded"] == []
     assert msoa["msoa_code"].tolist() == ["E02000123"]

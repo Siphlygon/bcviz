@@ -73,12 +73,15 @@ def download_boundaries(geo_level: GeoLevel, codes: list[str] | None = None) -> 
     return downloaded
 
 
-def get_gm_codes(geo_level: GeoLevel) -> list[str]:
+def get_gm_codes(hierarchy: GeoHierarchy, geo_level: GeoLevel) -> list[str]:
     """
-    Get the codes of every area of `geo_level` in Greater Manchester, from the ONS lookup (see `GeoHierarchy`).
+    Get the codes of every area of `geo_level` in Greater Manchester, from `hierarchy`.
 
     Parameters
     ----------
+    hierarchy : GeoHierarchy
+        The lookup of areas to find Greater Manchester's in. Load it once, with `GeoHierarchy.from_ons_lookup()`, and
+        pass it to each step that needs it.
     geo_level : GeoLevel
         The level of geography to get codes for.
 
@@ -87,11 +90,11 @@ def get_gm_codes(geo_level: GeoLevel) -> list[str]:
     list[str]
         The codes of the Greater Manchester areas of `geo_level`.
     """
-    geo_h = GeoHierarchy.from_ons_lookup()
-    return [area.code for area in geo_h.get_areas_in_gm(geo_level)]
+    return [area.code for area in hierarchy.get_areas_in_gm(geo_level)]
 
 
-def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> dict[GeoLevel, gpd.GeoDataFrame]:
+def get_all_boundaries(hierarchy: GeoHierarchy, gm_only: bool = True,
+                       data_dir: Path | None = None) -> dict[GeoLevel, gpd.GeoDataFrame]:
     """
     This function downloads all the boundaries for the geographies of interest and saves them to disk, as
     'gm_<level>_boundaries.gpkg' in `data_dir`.
@@ -101,6 +104,9 @@ def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> di
 
     Parameters
     ----------
+    hierarchy : GeoHierarchy
+        The lookup of areas to find Greater Manchester's in, if `gm_only`. Load it once, with
+        `GeoHierarchy.from_ons_lookup()`, and pass it to each step that needs it.
     gm_only : bool, optional
         Whether to download only the Greater Manchester boundaries, by default True
     data_dir : Path | None, optional
@@ -121,7 +127,7 @@ def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> di
             results[level] = standardise_columns(gpd.read_file(path))
             continue
 
-        boundaries = download_boundaries(level, get_gm_codes(level) if gm_only else None)
+        boundaries = download_boundaries(level, get_gm_codes(hierarchy, level) if gm_only else None)
         directory.mkdir(parents=True, exist_ok=True)
         with write_atomically(path) as partial:
             boundaries.to_file(partial, layer=path.stem)  # the layer is otherwise named after the temporary file
@@ -130,4 +136,4 @@ def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> di
 
 
 if __name__ == "__main__":
-    get_all_boundaries(gm_only=True)
+    get_all_boundaries(GeoHierarchy.from_ons_lookup(), gm_only=True)
