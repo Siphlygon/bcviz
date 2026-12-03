@@ -4,7 +4,7 @@ import pytest
 from shapely.geometry import Point
 
 from bcviz.data.geography import GeoLevel
-from bcviz.data.join import join_to_boundaries, standardise_columns
+from bcviz.data.join import join_to_boundaries
 
 
 def msoa_boundaries(codes: list[str]) -> gpd.GeoDataFrame:
@@ -21,40 +21,6 @@ def msoa_data(codes: list[str]) -> pd.DataFrame:
         "msoa_name": [f"Data {c}" for c in codes],
         "count": range(len(codes)),
     })
-
-
-# --- standardise_columns ---
-def test_standardise_columns_renames_ons_columns():
-    """Test that standardise_columns renames ONS columns to the correct names."""
-    table = pd.DataFrame(columns=["MSOA21CD", "MSOA21NM", "LAD22CD", "ladnm", "oa11cd", "LSOA21NM"])
-    assert standardise_columns(table).columns.tolist() == [
-        "msoa_code", "msoa_name", "lad_code", "lad_name", "oa_code", "lsoa_name",
-    ]
-
-
-@pytest.mark.parametrize("column", ["pcds", "OBJECTID", "BNG_E", "LSOA21NMW", "Shape__Area", "geometry"])
-def test_standardise_columns_leaves_other_columns_alone(column):
-    """
-    Test that standardise_columns leaves other columns alone, even if similar to the columns that are intended to be.
-    """
-    assert standardise_columns(pd.DataFrame(columns=[column])).columns.tolist() == [column]
-
-
-def test_standardise_columns_keeps_geodataframe_and_geometry():
-    """Test that standardise_columns keeps a GeoDataFrame and geometry column if present."""
-    gdf = gpd.GeoDataFrame({"MSOA21CD": ["E02000001"]}, geometry=[Point(1, 2)], crs="EPSG:27700")
-    out = standardise_columns(gdf)
-    assert isinstance(out, gpd.GeoDataFrame)
-    assert out.columns.tolist() == ["msoa_code", "geometry"]
-    assert out.crs == gdf.crs
-    assert out.geometry.iloc[0] == Point(1, 2)
-
-
-def test_standardise_columns_does_not_modify_input():
-    """Test that standardise_columns does not modify the input DataFrame."""
-    table = pd.DataFrame(columns=["MSOA21CD"])
-    standardise_columns(table)
-    assert table.columns.tolist() == ["MSOA21CD"]
 
 
 # --- join_to_boundaries ---

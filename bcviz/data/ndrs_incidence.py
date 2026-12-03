@@ -3,12 +3,13 @@ This is a module which uses the download machinery in ndrs.py to collect the app
 incidence visualisations at the MSOA and LAD level, making necessary cleaning and corrections for smooth joining later
 in the program.
 """
-import os
 from pathlib import Path
 
 import pandas as pd
 
 from ..acquire import ndrs
+from ..utils import paths
+from ..utils.files import write_atomically
 from ..utils.logger import LoggingLevels, get_logger
 from .geography import GeoHierarchy, GeoLevel
 
@@ -33,13 +34,16 @@ MISSING_MARKERS = ["[u]", "NA"]
 # Start a logger
 logger = get_logger("bcviz.data.ndrs_incidence", LoggingLevels.INFO)
 
-def download_all_bc_incidence(geo_level: GeoLevel, dest: str | Path, years: str) -> Path:
+def download_all_bc_incidence(hierarchy: GeoHierarchy, geo_level: GeoLevel, dest: str | Path, years: str) -> Path:
     """
     Downloads all breast cancer incidence data for the specified `geo_level` to `dest`, given the specific choice
     of `years`.
 
     Parameters
     ----------
+    hierarchy : GeoHierarchy
+        The lookup of areas to find Greater Manchester's in. Load it once, with `GeoHierarchy.from_ons_lookup()`, and
+        pass it to each step that needs it.
     geo_level : GeoLevel
         The specific GeoLevel to download all breast cancer incidence data for, must be GeoLevel.MSOA or GeoLevel.LAD.
     dest : str | Path
@@ -64,9 +68,8 @@ def download_all_bc_incidence(geo_level: GeoLevel, dest: str | Path, years: str)
     if years not in ALLOWED_YEARS_MSOA:
         raise ValueError(f"Must choose a valid 5-year range for {geo_level.name}s, one of {ALLOWED_YEARS_MSOA}.")
 
-    geo_h = GeoHierarchy.from_ons_lookup()
-    areas = geo_h.get_areas_in_gm(geo_level)
-    area_names = [area.name for area in areas]
+    # MSOAs and districts always have names (only Output Areas don't), so this keeps every area
+    area_names = [area.name for area in hierarchy.get_areas_in_gm(geo_level) if area.name is not None]
 
     return ndrs.download_incidence(
         geography=geo_level,
@@ -185,49 +188,57 @@ def read_incidence(csv_path: str | Path) -> pd.DataFrame:
     return pd.read_csv(csv_path, dtype={"count": "Int64", **flags})
 
 
-def get_bc_incidence(msoa_path: str | Path = "data/gm_msoa_bc_incidence.csv",
-                     lad_path: str | Path = "data/gm_lad_bc_incidence.csv",
-                     years: str = "2018-2022") -> list[pd.DataFrame]:
+def get_bc_incidence(hierarchy: GeoHierarchy, years: str = "2018-2022",
+                     data_dir: Path | None = None) -> dict[GeoLevel, pd.DataFrame]:
     """
     Run all the functions in this module, resulting in a final, cleaned, pivoted breast cancer incidence table for each
-    geography.
+    geography, saved as 'gm_<level>_bc_incidence_<years>.csv' in `data_dir`.
 
-    A table already saved at its path is read from there instead of being downloaded again (whatever `years` it was
-    made for), so the result always holds both tables.
+    NDRS's file is kept as downloaded, under the same name in the 'ndrs' folder of `data_dir`. A table that is missing
+    but whose download is there is made from it, without opening the dashboard again.
+
+    A table already saved at its path is read from there instead of being downloaded again, so the result always holds
+    both tables.
 
     Parameters
     ----------
-    msoa_path : str | Path
-        The path to save the MSOA-level incidence table to.
-    lad_path : str | Path
-        The path to save the LAD-level incidence table to.
+    hierarchy : GeoHierarchy
+        The lookup of areas to find Greater Manchester's in. Load it once, with `GeoHierarchy.from_ons_lookup()`, and
+        pass it to each step that needs it.
     years : str
         The 5-year pool to download incidence data for.
-    
+    data_dir : Path | None, optional
+        The folder to save the tables in, by default the project's data folder (`paths.DATA_DIR`).
+
     Returns
     -------
-    list[pd.DataFrame]
-        The final, cleaned, pivoted breast cancer incidence tables, MSOA first then LAD.
+    dict[GeoLevel, pd.DataFrame]
+        The final, cleaned, pivoted breast cancer incidence tables for each geography (MSOA and LAD), by level.
     """
-    results = []
-    for path, level in zip([msoa_path, lad_path], [GeoLevel.MSOA, GeoLevel.LAD]):
-        if os.path.exists(path):
+    directory = paths.DATA_DIR if data_dir is None else data_dir
+    results: dict[GeoLevel, pd.DataFrame] = {}
+    for level in (GeoLevel.MSOA, GeoLevel.LAD):
+        name = f"gm_{level.name.lower()}_bc_incidence_{years}.csv"
+        path = directory / name
+        if path.exists():
             logger.info(f"{path} already exists, reading it instead of downloading")
-            results.append(read_incidence(path))
+            results[level] = read_incidence(path)
             continue
 
-        logger.info(f"Downloading {level.name} incidence data for {years} to {path}")
-        download_all_bc_incidence(level, path, years)
-        clean_df = clean_incidence(path, level)
+        # The same path the notebook downloads to, so either can use the other's download
+        raw_path = directory / "ndrs" / name
+        if raw_path.exists():
+            logger.info(f"{raw_path} already exists, making the table from it instead of downloading")
+        else:
+            logger.info(f"Downloading {level.name} incidence data for {years} to {raw_path}")
+            download_all_bc_incidence(hierarchy, level, raw_path, years)
+        clean_df = clean_incidence(raw_path, level)
         final_df = pivot_age_rates(clean_df, level)
-        final_df.to_csv(path, index=False)
-        results.append(final_df)
+        with write_atomically(path) as partial:
+            final_df.to_csv(partial, index=False)
+        results[level] = final_df
     return results
 
 
 if __name__ == "__main__":
-    get_bc_incidence(
-        msoa_path = "data/gm_msoa_bc_incidence.csv",
-        lad_path = "data/gm_lad_bc_incidence.csv",
-        years = "2018-2022"
-    )
+    get_bc_incidence(GeoHierarchy.from_ons_lookup(), years="2018-2022")

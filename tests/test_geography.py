@@ -1,8 +1,10 @@
+import geopandas as gpd
 import pandas as pd
 import pytest
+from shapely.geometry import Point
 
 from bcviz.data import geography
-from bcviz.data.geography import GM_DISTRICTS, GeoArea, GeoHierarchy, GeoLevel
+from bcviz.data.geography import GM_DISTRICTS, GeoArea, GeoHierarchy, GeoLevel, standardise_columns
 
 # One known area from `ons_lookup` at each level, all inside Bolton
 BOLTON = "E08000001"
@@ -40,11 +42,12 @@ def test_geo_area_without_name_is_named_oa():
     assert GeoArea(name=None, code=BOLTON_OA, level=GeoLevel.OA).name == "OA"
 
 
-# --- building a GeoHierarchy ---
-def test_from_ons_lookup_renames_ons_columns(hierarchy):
-    """Test that creating a GeoHierarchy from the ONS lookup table renames the columns correctly."""
-    assert hierarchy.table.columns.tolist() == [
-        "pcds", "oa_code", "lsoa_code", "msoa_code", "lad_code", "lsoa_name", "msoa_name", "lad_name",
+# --- standardise_columns ---
+def test_standardise_columns_renames_ons_columns():
+    """Test that standardise_columns renames ONS columns to the correct names."""
+    table = pd.DataFrame(columns=["MSOA21CD", "MSOA21NM", "LAD22CD", "ladnm", "oa11cd", "LSOA21NM"])
+    assert standardise_columns(table).columns.tolist() == [
+        "msoa_code", "msoa_name", "lad_code", "lad_name", "oa_code", "lsoa_name",
     ]
 
 
@@ -54,20 +57,48 @@ def test_from_ons_lookup_renames_ons_columns(hierarchy):
     ("Lsoa11Nm", "lsoa_name"),
     ("OA21CD", "oa_code"),
 ])
-def test_from_ons_lookup_handles_any_year_and_case(ons_column, ours):
-    """Test that creating a GeoHierarchy from the ONS lookup table handles any year and case."""
-    table = GeoHierarchy.from_ons_lookup(pd.DataFrame({ons_column: [], "LAD22NM": []})).table
-    assert {ours, "lad_name"} <= set(table.columns)
+def test_standardise_columns_handles_any_year_and_case(ons_column, ours):
+    """Test that standardise_columns handles any year and case."""
+    assert standardise_columns(pd.DataFrame(columns=[ons_column])).columns.tolist() == [ours]
 
 
-@pytest.mark.parametrize("column", ["pcds", "LSOA21NMW", "OBJECTID", "MSOA21CDX"])
-def test_from_ons_lookup_leaves_other_columns_alone(column):
+@pytest.mark.parametrize("column", ["pcds", "OBJECTID", "BNG_E", "LSOA21NMW", "MSOA21CDX", "Shape__Area", "geometry"])
+def test_standardise_columns_leaves_other_columns_alone(column):
     """
-    Test that creating a GeoHierarchy from the ONS lookup table leaves other columns alone, even if similar to the
-    columns that are intended to be changed.
+    Test that standardise_columns leaves other columns alone, even if similar to the columns that are intended to be.
     """
-    table = GeoHierarchy.from_ons_lookup(pd.DataFrame({column: [], "ladnm": []})).table
-    assert column in table.columns
+    assert standardise_columns(pd.DataFrame(columns=[column])).columns.tolist() == [column]
+
+
+def test_standardise_columns_leaves_project_names_alone():
+    """Test that standardise_columns leaves names it has already changed alone, so tables can go through it twice."""
+    table = pd.DataFrame(columns=["msoa_code", "msoa_name", "lad_code", "lad_name"])
+    assert standardise_columns(table).columns.tolist() == ["msoa_code", "msoa_name", "lad_code", "lad_name"]
+
+
+def test_standardise_columns_keeps_geodataframe_and_geometry():
+    """Test that standardise_columns keeps a GeoDataFrame and geometry column if present."""
+    gdf = gpd.GeoDataFrame({"MSOA21CD": ["E02000001"]}, geometry=[Point(1, 2)], crs="EPSG:27700")
+    out = standardise_columns(gdf)
+    assert isinstance(out, gpd.GeoDataFrame)
+    assert out.columns.tolist() == ["msoa_code", "geometry"]
+    assert out.crs == gdf.crs
+    assert out.geometry.iloc[0] == Point(1, 2)
+
+
+def test_standardise_columns_does_not_modify_input():
+    """Test that standardise_columns does not modify the input DataFrame."""
+    table = pd.DataFrame(columns=["MSOA21CD"])
+    standardise_columns(table)
+    assert table.columns.tolist() == ["MSOA21CD"]
+
+
+# --- building a GeoHierarchy ---
+def test_from_ons_lookup_renames_ons_columns(hierarchy):
+    """Test that creating a GeoHierarchy from the ONS lookup table renames the columns correctly."""
+    assert hierarchy.table.columns.tolist() == [
+        "pcds", "oa_code", "lsoa_code", "msoa_code", "lad_code", "lsoa_name", "msoa_name", "lad_name",
+    ]
 
 
 def test_from_ons_lookup_reads_local_lookup_when_none_given(local_lookup):
@@ -90,8 +121,27 @@ def test_hierarchy_can_skip_filtering(ons_lookup, non_gm_district):
 
 def test_hierarchy_can_filter_to_chosen_districts(ons_lookup):
     """Test that creating a GeoHierarchy from the ONS lookup table can filter to chosen districts if specified."""
-    table = GeoHierarchy(ons_lookup.rename(columns={"ladnm": "lad_name"}), filter_districts={"Bury", "Wigan"}).table
+    renamed = ons_lookup.rename(columns={"ladcd": "lad_code", "ladnm": "lad_name"})
+    table = GeoHierarchy(renamed, filter_districts={GM_DISTRICTS["Bury"], GM_DISTRICTS["Wigan"]}).table
     assert set(table["lad_name"]) == {"Bury", "Wigan"}
+
+
+def test_hierarchy_table_keeps_every_postcode(hierarchy, ons_lookup):
+    """Test that the hierarchy's table keeps a row for every postcode in its districts, with the postcode."""
+    gm_postcodes = ons_lookup.loc[ons_lookup["ladnm"].isin(GM_DISTRICTS), "pcds"]
+    assert sorted(hierarchy.table["pcds"]) == sorted(gm_postcodes)
+
+
+def test_hierarchy_areas_have_one_row_per_oa(hierarchy, ons_lookup):
+    """
+    Test that the hierarchy's areas have only the area columns, with one row per OA, as each OA is repeated on the row
+    of every postcode inside it in the lookup.
+    """
+    assert hierarchy.areas.columns.tolist() == [
+        "oa_code", "lsoa_code", "lsoa_name", "msoa_code", "msoa_name", "lad_code", "lad_name",
+    ]
+    gm_oas = ons_lookup.loc[ons_lookup["ladnm"].isin(GM_DISTRICTS), "oa21cd"]
+    assert sorted(hierarchy.areas["oa_code"]) == sorted(gm_oas.unique())
 
 
 # --- _get_level_from_code ---
@@ -255,13 +305,21 @@ def test_areas_in_can_return_oas(hierarchy):
     ]
 
 
+def test_areas_in_returns_areas_in_code_order(ons_lookup):
+    """Test that areas_in returns areas in order of their codes, whatever order the lookup lists them in."""
+    reversed_lookup = GeoHierarchy.from_ons_lookup(ons_lookup.iloc[::-1])
+    codes = [area.code for area in reversed_lookup.areas_in(BOLTON, GeoLevel.OA)]
+    assert codes == sorted(codes)
+    assert len(codes) == 8
+
+
 # --- get_areas_in_gm ---
 def test_get_areas_in_gm_for_districts_needs_no_table():
     """
     Test that get_areas_in_gm returns the correct GeoAreas for districts if no table is provided, as it relies on a
     pre-defined dictionary of districts.
     """
-    empty = GeoHierarchy(pd.DataFrame({"lad_name": []}))
+    empty = GeoHierarchy(pd.DataFrame({"lad_code": []}))
     assert empty.get_areas_in_gm(GeoLevel.LAD) == [
         GeoArea(name, code, GeoLevel.LAD) for name, code in GM_DISTRICTS.items()
     ]
@@ -319,10 +377,14 @@ RAW_LOOKUP = pd.DataFrame({
 
 @pytest.fixture
 def lookup_paths(tmp_path, monkeypatch):
-    """Point the lookup at tmp_path, and record calls to download it (which write RAW_LOOKUP as a zip)."""
-    csv = tmp_path / "ons_lookup.csv"
-    zipped = tmp_path / "ons_lookup.csv.zip"
-    monkeypatch.setattr(geography, "GEO_LOOKUP_PATH", str(csv))
+    """
+    Make the data folder (in tmp_path, see conftest), give the lookup's paths in it, and record calls to download the
+    lookup (which write RAW_LOOKUP as a zip).
+    """
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    csv = data_dir / "ons_lookup.csv"
+    zipped = data_dir / "ons_lookup.csv.zip"
     downloads = []
 
     def fake_download(item_id, dest, expected_title=None):
@@ -338,7 +400,7 @@ def test_lookup_is_downloaded_and_trimmed_when_absent(lookup_paths):
     csv, zipped, downloads = lookup_paths
     table = geography._get_geo_lookup_table()
 
-    assert downloads == [{"item_id": geography.GEO_LOOKUP_ID, "dest": str(zipped),
+    assert downloads == [{"item_id": geography.GEO_LOOKUP_ID, "dest": zipped,
                           "expected_title": geography.GEO_LOOKUP_NAME}]
     assert table.columns.tolist() == ["pcds", "oa21cd", "ladcd", "ladnm"]
     assert pd.read_csv(csv).columns.tolist() == ["pcds", "oa21cd", "ladcd", "ladnm"]

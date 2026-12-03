@@ -1,15 +1,18 @@
 """
 A module for working with geographical data in the bcviz project.
 """
-import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import overload
 
+import geopandas as gpd
 import pandas as pd
 
 from ..acquire import arcgis_rest as ag
+from ..utils import paths
+from ..utils.files import write_atomically
 from ..utils.logger import LoggingLevels, get_logger
 
 # Every LAD-level geography in Greater Manchester, for use in filtering data to only include these areas. This is not
@@ -27,8 +30,8 @@ GM_DISTRICTS = {
     "Wigan": "E08000010",
 }
 
-# The name & ID of the API endpoint providing the ONS lookup table, and its local name in our project.
-GEO_LOOKUP_PATH = "data/ons_lookup.csv"
+# The name & ID of the API endpoint providing the ONS lookup table, and its file name in the data folder.
+GEO_LOOKUP_FILE = "ons_lookup.csv"
 GEO_LOOKUP_NAME = "Postcode to OA (2021) to LSOA to MSOA to LAD (May 2026) Best Fit Lookup in the UK"
 GEO_LOOKUP_ID = "2713c3a627454ff88add814226264d77"
 
@@ -82,6 +85,39 @@ class GeoArea:
         return f"name: {self.name}, code: {self.code}, level: {self.level}"
 
 
+@overload
+def standardise_columns(table: gpd.GeoDataFrame) -> gpd.GeoDataFrame: ...
+@overload
+def standardise_columns(table: pd.DataFrame) -> pd.DataFrame: ...
+def standardise_columns(table):
+    """
+    Rename ONS-style code/name columns (e.g. MSOA21CD, ladnm) to the project's names (msoa_code, lad_name).
+
+    Every table from ONS (the lookup, boundaries) goes through this as it comes in, so that all tables share the same
+    names. ONS puts the year of the geography in its names, which is dropped. Names already changed are left alone, so
+    a table can safely go through this twice.
+
+    Parameters
+    ----------
+    table : pd.DataFrame | gpd.GeoDataFrame
+        The table to rename columns in.
+
+    Returns
+    -------
+    pd.DataFrame | gpd.GeoDataFrame
+        The table with renamed columns
+    """
+    rename = {}
+    for column in table.columns:
+        # Split the column name into its base name ("lsoa") and kind ("cd" for code or "nm" for name), ignoring any
+        # year suffixes.
+        match = re.fullmatch(r"(OA|LSOA|MSOA|LAD)\d*(CD|NM)", column, flags=re.IGNORECASE)
+        if match:
+            level = GeoLevel[match.group(1).upper()]
+            rename[column] = level.code_col if match.group(2).upper() == "CD" else level.name_col
+    return table.rename(columns=rename)
+
+
 def _get_geo_lookup_table() -> pd.DataFrame:
     """
     Get a lookup table of geographical areas in the UK directly from the ONS Open Geography portal, which allows for
@@ -93,14 +129,16 @@ def _get_geo_lookup_table() -> pd.DataFrame:
         A DataFrame where rows represent geographical areas and columns represent their properties, including their
         names and parent geography codes.
     """
-    # Download the ONS lookup table if it doesn't already exist
-    zip_path = GEO_LOOKUP_PATH + ".zip"
-    if not os.path.exists(zip_path):
-        logger = get_logger(__name__, LoggingLevels.INFO.value)
-        logger.info(f"Downloading ONS lookup table to {GEO_LOOKUP_PATH}...")
-        ag.download_item(GEO_LOOKUP_ID, GEO_LOOKUP_PATH + ".zip", expected_title=GEO_LOOKUP_NAME)
+    csv_path = paths.DATA_DIR / GEO_LOOKUP_FILE
+    zip_path = paths.DATA_DIR / (GEO_LOOKUP_FILE + ".zip")
 
-    if not os.path.exists(GEO_LOOKUP_PATH):
+    # Download the ONS lookup table if it doesn't already exist
+    if not zip_path.exists():
+        logger = get_logger(__name__, LoggingLevels.INFO.value)
+        logger.info(f"Downloading ONS lookup table to {zip_path}...")
+        ag.download_item(GEO_LOOKUP_ID, zip_path, expected_title=GEO_LOOKUP_NAME)
+
+    if not csv_path.exists():
         # Unzip the downloaded file and read it into a DataFrame, dropping unnecessary columns for file-size
         lookup_table = pd.read_csv(zip_path, compression="zip")
         lookup_table = lookup_table.drop(columns=[
@@ -108,10 +146,11 @@ def _get_geo_lookup_table() -> pd.DataFrame:
             "usertype",     # "1" is a "large user" and 0 is a "small user", purely based off Royal Mail post volume
             "ladnmw"        # the name of the LAD in Welsh; we don't need this for our purposes & blank mostly anyway
         ])
-        lookup_table.to_csv(GEO_LOOKUP_PATH, index=False)
+        with write_atomically(csv_path) as partial:
+            lookup_table.to_csv(partial, index=False)
         return lookup_table
 
-    return pd.read_csv(GEO_LOOKUP_PATH)
+    return pd.read_csv(csv_path)
 
 
 class GeoHierarchy:
@@ -121,23 +160,35 @@ class GeoHierarchy:
     For example, in Greater Manchester, this would contain all the OAs, LSOAs, MSOAs, and LADs in the area, along with
     their names and parent geography codes. This allows for easy filtering of data to only include areas within a
     specific district or geography level.
+
+    It holds two tables, which are not meant to be changed once made:
+    - `table`: the lookup as given, which for the ONS lookup has one row per postcode, with its postcode columns
+    - `areas`: only the area code and name columns, with one row per OA. Every area query uses this, as the ONS lookup
+      repeats each OA on the row of every postcode inside it (13 rows per OA on average in Greater Manchester).
     """
-    def __init__(self, table: pd.DataFrame, filter_districts: set["str"] | None = set(GM_DISTRICTS.keys())):
+    def __init__(self, table: pd.DataFrame,
+                 filter_districts: Collection[str] | None = frozenset(GM_DISTRICTS.values())):
         """
         Set up a GeoHierarchy object with a lookup table of geographical areas. Optionally filter to only include areas
-        within Greater Manchester.
+        within some districts, by default those in Greater Manchester.
 
         Parameters
         ----------
         table : pd.DataFrame
-            A DataFrame where rows represent geographical areas and columns represent their properties.
-        filter_districts : bool, optional
-            A list of districts to filter the table to only include data for, by default only the LADs within Greater
-            Manchester. If None, will not perform any filtering.
+            A DataFrame where rows represent geographical areas and columns represent their properties, with the
+            project's column names (see `GeoLevel.code_col`).
+        filter_districts : Collection[str] | None, optional
+            The codes of the districts (LADs) to keep the areas of, e.g. {"E08000001"}; by default the ten districts of
+            Greater Manchester. If None, every area in `table` is kept.
         """
-        self.table = table
-        if filter_districts:
-            self.table = self.table[self.table["lad_name"].isin(filter_districts)]
+        self.table = table if filter_districts is None else table[table["lad_code"].isin(filter_districts)]
+
+        area_columns = [column for level in GeoLevel for column in (level.code_col, level.name_col)
+                        if column in self.table.columns]
+        self.areas = self.table[area_columns].drop_duplicates(ignore_index=True)
+
+        # The name of every area at a level, by code; each level's is filled the first time it is needed
+        self._names: dict[GeoLevel, dict[str, str | None]] = {}
 
     @classmethod
     def from_ons_lookup(cls, lookup: pd.DataFrame | None = None) -> "GeoHierarchy":
@@ -158,20 +209,8 @@ class GeoHierarchy:
         GeoHierarchy
             A GeoHierarchy object representing the nested geographical hierarchy.
         """
-        if lookup is None:
-            lookup = _get_geo_lookup_table()
-
-        # Tables downloaded from ONS will have specific years attached to the column names, so we need to strip those
-        # off & rename the columns to get the standard column names we expect.
-        rename = {}
-        for column in lookup.columns:
-            # Split the column name into its base name ("lsoa") and kind ("cd" for code or "nm" for name), ignoring any
-            # year suffixes.
-            match = re.fullmatch(r"(OA|LSOA|MSOA|LAD)\d*(CD|NM)", column, flags=re.IGNORECASE)
-            if match:
-                level, kind = GeoLevel[match.group(1).upper()], match.group(2).upper()
-                rename[column] = level.code_col if kind == "CD" else level.name_col
-        return cls(lookup.rename(columns=rename))
+        table = _get_geo_lookup_table() if lookup is None else lookup
+        return cls(standardise_columns(table))
 
 
     # --- RETRIEVE INFORMATION ---
@@ -213,10 +252,11 @@ class GeoHierarchy:
 
         
         # Get the row corresponding to the given area code
-        row = self.table[self.table[level.code_col] == area_code]
+        row = self.areas[self.areas[level.code_col] == area_code]
         if row.empty:
             raise ValueError(f"No area found with code: {area_code}")
-        return self.to_geo_area(row[parent_level.code_col].values[0])
+        parent_code: str = row[parent_level.code_col].iloc[0]
+        return self.to_geo_area(parent_code)
 
     def areas_in(self, area_code: str, child_level: GeoLevel) -> list[GeoArea]:
         """
@@ -232,7 +272,7 @@ class GeoHierarchy:
         Returns
         -------
         list[GeoArea]
-            A list of GeoArea all of `child_level` who have `area_code` as a parent.
+            A list of GeoArea all of `child_level` who have `area_code` as a parent, in order of their codes.
 
         Raises
         ------
@@ -247,10 +287,12 @@ class GeoHierarchy:
         if not child_level < level:
             raise ValueError(f"{child_level} are not children of {level}.")
 
-        rows = self.table[self.table[level.code_col] == area_code]
+        rows = self.areas[self.areas[level.code_col] == area_code]
         if rows.empty:
             raise ValueError(f"No area found with code: {area_code}")
-        return self.to_geo_area(list(set(rows[child_level.code_col].values)))
+        # Sorted, so the areas come back in the same order every run
+        child_codes: list[str] = sorted(rows[child_level.code_col].unique())
+        return self.to_geo_area(child_codes)
 
     def get_areas_in_gm(self, geo_level: GeoLevel) -> list[GeoArea]:
         """
@@ -328,7 +370,7 @@ class GeoHierarchy:
     def to_geo_area(self, area_code: str) -> GeoArea: ...
     @overload
     def to_geo_area(self, area_code: list[str]) -> list[GeoArea]: ...
-    def to_geo_area(self, area_code):
+    def to_geo_area(self, area_code: str | list[str]) -> GeoArea | list[GeoArea]:
         """
         Converts area code(s) into a GeoArea(s) using values from the table.
 
@@ -347,25 +389,39 @@ class GeoHierarchy:
         ValueError
             If an area code cannot be identified or is not present in the table.
         """
-        geo_areas = []
-        single_value = False
-
         if isinstance(area_code, str):
-            area_code = [area_code]
-            single_value = True
-        
-        for code in area_code:
-            level = self._get_level_from_code(code)
-            rows = self.table[self.table[level.code_col] == code]
-            if rows.empty:
-                raise ValueError(f"No area found with code: {code}")
+            return self._code_to_geo_area(area_code)
+        return [self._code_to_geo_area(code) for code in area_code]
 
-            if level == GeoLevel.OA and level.name_col not in rows.columns:
-                name = None  # the ONS lookup has no OA names; GeoArea gives them a placeholder
+    def _code_to_geo_area(self, area_code: str) -> GeoArea:
+        """
+        Converts a single area code into a GeoArea; see `to_geo_area`.
+        """
+        level = self._get_level_from_code(area_code)
+        names = self._names_at(level)
+        if area_code not in names:
+            raise ValueError(f"No area found with code: {area_code}")
+        return GeoArea(name=names[area_code], code=area_code, level=level)
+
+    def _names_at(self, level: GeoLevel) -> dict[str, str | None]:
+        """
+        The name of every area at `level`, by code, made from `areas` the first time it is asked for.
+
+        Looking codes up here, rather than searching `areas` for each one, keeps `to_geo_area` fast for long lists of
+        codes. The ONS lookup has no OA names, so OAs are named None (which GeoArea replaces with a placeholder).
+
+        Raises
+        ------
+        KeyError
+            If `areas` has no code column for `level`, or no name column for a level other than OA.
+        """
+        if level not in self._names:
+            codes = self.areas[level.code_col]
+            if level == GeoLevel.OA and level.name_col not in self.areas.columns:
+                self._names[level] = dict.fromkeys(codes)
             else:
-                name = rows[level.name_col].values[0]
-            geo_areas.append(GeoArea(name=name, code=code, level=level))
-        return geo_areas if not single_value else geo_areas[0]
+                self._names[level] = dict(zip(codes, self.areas[level.name_col]))
+        return self._names[level]
 
     def get_lad_code(self, lad_name: str) -> str:
         """

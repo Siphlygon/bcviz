@@ -2,122 +2,139 @@
 This is a module to use the arcgis_rest infrastructure to obtain relevant boundary data for the geographies of interest
 in Greater Manchester.
 """
-import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import geopandas as gpd
 
 from ..acquire import arcgis_rest as ag
+from ..utils import paths
+from ..utils.files import write_atomically
 from ..utils.logger import LoggingLevels, get_logger
-from .geography import GeoHierarchy, GeoLevel
+from .geography import GeoHierarchy, GeoLevel, standardise_columns
 
-# This is the name of the FeatureService that provides the MSOA boundaries
-MSOA_BOUNDARY_ID = "MSOA_2021_EW_BFE_V8_RUC"
-LAD_BOUNDARY_ID = "Local_Authority_Districts_December_2021_UK_BFC_2022"
+
+@dataclass(frozen=True)
+class BoundaryLayer:
+    """An ONS boundary layer: the FeatureService it is published as, and the field holding each area's code in it."""
+    service: str
+    code_field: str  # e.g. "MSOA21CD"; ONS puts the boundary year in its field names
+
+
+# The layer holding each level's boundaries
+BOUNDARY_LAYERS: dict[GeoLevel, BoundaryLayer] = {
+    GeoLevel.MSOA: BoundaryLayer("MSOA_2021_EW_BFE_V8_RUC", "MSOA21CD"),
+    GeoLevel.LAD: BoundaryLayer("Local_Authority_Districts_December_2021_UK_BFC_2022", "LAD21CD"),
+}
 
 # Start logger
 logger = get_logger("bcviz.data.boundaries", LoggingLevels.INFO)
 
 
-def download_boundaries(geo_level: GeoLevel) -> gpd.GeoDataFrame:
+def download_boundaries(geo_level: GeoLevel, codes: list[str] | None = None) -> gpd.GeoDataFrame:
     """
     This function downloads the boundaries for the given `geo_level` from the ArcGIS REST API and returns them as a
-    GeoDataFrame.
+    GeoDataFrame, with the project's column names (see `standardise_columns`).
+
+    Only the areas in `codes` are downloaded, as the server does the filtering. Every one of them must have a boundary,
+    so codes from a different boundary year are caught here rather than showing up as gaps in a map.
 
     Parameters
     ----------
     geo_level : GeoLevel
-        The level of geography to download boundaries for.
-    
+        The level of geography to download boundaries for; one of the levels in `BOUNDARY_LAYERS`.
+    codes : list[str] | None, optional
+        The codes of the areas to download, by default None, which downloads every area in the layer (all of England
+        and Wales for MSOAs, the UK for LADs).
+
     Returns
     -------
     gpd.GeoDataFrame
-        Boundaries for the given `geo_level` as a GeoDataFrame.
+        Boundaries for the given `geo_level`, with every field in the layer, then geometry.
+
+    Raises
+    ------
+    ValueError
+        If `geo_level` has no boundary layer, or if any of `codes` has no boundary in it.
     """
-    match geo_level:
-        case GeoLevel.MSOA:
-            url = ag.ons_layer_url(MSOA_BOUNDARY_ID)
-        case GeoLevel.LAD:
-            url = ag.ons_layer_url(LAD_BOUNDARY_ID)
-        case _:
-            raise ValueError(f"Invalid geo_level: {geo_level}. Must be one of {list(GeoLevel)}.")
-    
-    logger.info(f"Downloading {geo_level.name} boundaries from ArcGIS REST API, this will take a minute.")
-    return ag.query_features(url)
+    if geo_level not in BOUNDARY_LAYERS:
+        raise ValueError(f"Invalid geo_level: {geo_level}. Must be one of {[level.name for level in BOUNDARY_LAYERS]}.")
+    layer = BOUNDARY_LAYERS[geo_level]
+    where = "1=1" if codes is None else ag.where_in(layer.code_field, codes)
+
+    logger.info(f"Downloading {geo_level.name} boundaries from ArcGIS REST API")
+    downloaded = standardise_columns(ag.query_features(ag.ons_layer_url(layer.service), where=where))
+    if codes is not None:
+        missing = sorted(set(codes) - set(downloaded[geo_level.code_col]))
+        if missing:
+            raise ValueError(f"{len(missing)} of the {len(set(codes))} {geo_level.name} codes asked for have no "
+                             f"boundary in {layer.service} (e.g. {missing[:3]}). Check they use the same boundary "
+                             "year.")
+    return downloaded
 
 
-def filter_to_gm(boundaries: gpd.GeoDataFrame, geo_level: GeoLevel) -> gpd.GeoDataFrame:
+def get_gm_codes(hierarchy: GeoHierarchy, geo_level: GeoLevel) -> list[str]:
     """
-    This function filters the boundaries (LAD or MSOA) to only include Greater Manchester, which is a large size
-    reduction especially in the case of MSOA, and will therefore aid using the file for processing.
+    Get the codes of every area of `geo_level` in Greater Manchester, from `hierarchy`.
 
     Parameters
     ----------
-    boundaries : gpd.GeoDataFrame
-        The boundaries of geo_level to filter for GM.
+    hierarchy : GeoHierarchy
+        The lookup of areas to find Greater Manchester's in. Load it once, with `GeoHierarchy.from_ons_lookup()`, and
+        pass it to each step that needs it.
     geo_level : GeoLevel
-        The level of the boundaries to filter.
+        The level of geography to get codes for.
 
     Returns
     -------
-    gpd.GeoDataFrame
-        A dataframe containing only the Greater Manchester boundaries.
+    list[str]
+        The codes of the Greater Manchester areas of `geo_level`.
     """
-    match geo_level:
-        case GeoLevel.MSOA:
-            code_col = "MSOA21CD"
-        case GeoLevel.LAD:
-            code_col = "LAD21CD"
-        case _:
-            raise ValueError(f"Invalid geo_level: {geo_level}. Must be one of {list(GeoLevel)}.")
-
-    logger.info(f"Filtering {geo_level.name} boundaries to Greater Manchester")
-    geo_h = GeoHierarchy.from_ons_lookup()
-    areas = geo_h.get_areas_in_gm(geo_level)
-    area_codes = [area.code for area in areas]
-    return boundaries[boundaries[code_col].isin(area_codes)]
+    return [area.code for area in hierarchy.get_areas_in_gm(geo_level)]
 
 
-def get_all_boundaries(msoa_path: str | Path = "data/gm_msoa_boundaries.gpkg",
-                       lad_path: str | Path = "data/gm_lad_boundaries.gpkg",
-                       gm_only: bool = True) -> list[gpd.GeoDataFrame]:
+def get_all_boundaries(hierarchy: GeoHierarchy, gm_only: bool = True,
+                       data_dir: Path | None = None) -> dict[GeoLevel, gpd.GeoDataFrame]:
     """
-    This function downloads all the boundaries for the geographies of interest and saves them to disk.
+    This function downloads all the boundaries for the geographies of interest and saves them to disk, as
+    'gm_<level>_boundaries.gpkg' in `data_dir` (or 'all_<level>_boundaries.gpkg' for every area, without `gm_only`).
 
-    Boundaries already saved at their path are read from there instead of being downloaded again (as they were saved,
-    whatever `gm_only` is now), so the result always holds both geographies.
+    Boundaries already saved at their path are read from there instead of being downloaded again, so the result always
+    holds both geographies.
 
     Parameters
     ----------
-    msoa_path : str | Path
-        The path to save the MSOA boundaries to.
-    lad_path : str | Path
-        The path to save the LAD boundaries to.
+    hierarchy : GeoHierarchy
+        The lookup of areas to find Greater Manchester's in, if `gm_only`. Load it once, with
+        `GeoHierarchy.from_ons_lookup()`, and pass it to each step that needs it.
     gm_only : bool, optional
-        Whether to filter the boundaries to only include Greater Manchester, by default True
-    
+        Whether to download only the Greater Manchester boundaries, by default True
+    data_dir : Path | None, optional
+        The folder to save the boundaries in, by default the project's data folder (`paths.DATA_DIR`).
+
     Returns
     -------
-    list[gpd.GeoDataFrame]
-        The boundaries for each geography, MSOA first then LAD.
+    dict[GeoLevel, gpd.GeoDataFrame]
+        The boundaries for each geography (MSOA and LAD), by level.
     """
-    results = []
-    for path, level in zip([msoa_path, lad_path], [GeoLevel.MSOA, GeoLevel.LAD]):
-        if os.path.exists(path):
+    directory = paths.DATA_DIR if data_dir is None else data_dir
+    scope = "gm" if gm_only else "all"
+    results: dict[GeoLevel, gpd.GeoDataFrame] = {}
+    for level in (GeoLevel.MSOA, GeoLevel.LAD):
+        path = directory / f"{scope}_{level.name.lower()}_boundaries.gpkg"
+        if path.exists():
             logger.info(f"{path} already exists, reading it instead of downloading")
-            results.append(gpd.read_file(path))
+            # Files saved before boundaries were renamed on download, or by other code, may still have ONS's names
+            results[level] = standardise_columns(gpd.read_file(path))
             continue
 
-        boundaries = download_boundaries(level)
-        if gm_only: boundaries = filter_to_gm(boundaries, level)
-        boundaries.to_file(path)
-        results.append(boundaries)
+        boundaries = download_boundaries(level, get_gm_codes(hierarchy, level) if gm_only else None)
+        directory.mkdir(parents=True, exist_ok=True)
+        with write_atomically(path) as partial:
+            boundaries.to_file(partial, layer=path.stem)  # the layer is otherwise named after the temporary file
+        results[level] = boundaries
     return results
 
 
 if __name__ == "__main__":
-    get_all_boundaries(
-        msoa_path="data/gm_msoa_boundaries.gpkg",
-        lad_path="data/gm_lad_boundaries.gpkg",
-        gm_only=True
-    )
+    get_all_boundaries(GeoHierarchy.from_ons_lookup(), gm_only=True)
