@@ -201,6 +201,11 @@ def test_download_rejects_unsupported_year_bands(fake_download, level, years):
 MSOA_FILE = "gm_msoa_bc_incidence.csv"
 LAD_FILE = "gm_lad_bc_incidence.csv"
 
+
+def raw_file(level: GeoLevel, years: str = "2018-2022") -> str:
+    """The name `get_bc_incidence` keeps NDRS's download for `level` and `years` under, in its data folder."""
+    return f"ndrs/gm_{level.name.lower()}_bc_incidence_{years}.csv"
+
 LAD_ROWS =ndrs_rows("E08000001", "Bolton", "1069", ("142.8", "134.4", "151.6", "NA"),
                      ("151.2", "142.3", "160.6", "NA"))
 
@@ -220,8 +225,8 @@ def fake_raw_download(monkeypatch):
     return calls
 
 
-def test_get_bc_incidence_replaces_raw_files_with_pivoted_tables(fake_raw_download, tmp_path):
-    """Test that `get_bc_incidence` replaces raw files (tables) with pivoted tables."""
+def test_get_bc_incidence_saves_pivoted_tables_and_keeps_the_downloads(fake_raw_download, tmp_path):
+    """Test that `get_bc_incidence` saves pivoted tables, keeping NDRS's downloads as they were in their own files."""
     msoa_path, lad_path = tmp_path / MSOA_FILE, tmp_path / LAD_FILE
     msoa, lad = inc.get_bc_incidence(years="2015-2019", data_dir=tmp_path)
 
@@ -230,6 +235,8 @@ def test_get_bc_incidence_replaces_raw_files_with_pivoted_tables(fake_raw_downlo
     assert lad.columns.tolist() == ["lad_code", "lad_name", *PIVOTED_COLUMNS]
     assert pd.read_csv(msoa_path).columns.tolist() == msoa.columns.tolist()
     assert pd.read_csv(lad_path)["lad_name"].tolist() == ["Bolton"]
+    for level in (GeoLevel.MSOA, GeoLevel.LAD):
+        assert pd.read_csv(tmp_path / raw_file(level, "2015-2019")).columns.tolist() == NDRS_HEADER
 
 
 def test_get_bc_incidence_saves_to_the_data_folder_by_default(fake_raw_download, tmp_path):
@@ -244,6 +251,7 @@ def test_get_bc_incidence_reads_existing_files_instead_of_downloading(fake_raw_d
     msoa_path, lad_path = tmp_path / MSOA_FILE, tmp_path / LAD_FILE
     first_msoa, _ = inc.get_bc_incidence(data_dir=tmp_path)
     lad_path.unlink()
+    (tmp_path / raw_file(GeoLevel.LAD)).unlink()
     saved = msoa_path.read_text()
     fake_raw_download.clear()
 
@@ -252,6 +260,43 @@ def test_get_bc_incidence_reads_existing_files_instead_of_downloading(fake_raw_d
     pd.testing.assert_frame_equal(msoa, first_msoa)  # still first, and typed as if just made
     assert lad["lad_name"].tolist() == ["Bolton"]
     assert msoa_path.read_text() == saved
+
+
+def test_get_bc_incidence_makes_tables_from_existing_downloads(fake_raw_download, tmp_path):
+    """Test that `get_bc_incidence` makes missing tables from NDRS downloads in its folder, without downloading."""
+    (tmp_path / "ndrs").mkdir()
+    write_ndrs_csv(tmp_path / raw_file(GeoLevel.MSOA), MSOA_ROWS)
+    write_ndrs_csv(tmp_path / raw_file(GeoLevel.LAD), LAD_ROWS)
+
+    msoa, lad = inc.get_bc_incidence(data_dir=tmp_path)
+    assert fake_raw_download == []
+    assert msoa["msoa_code"].tolist() == ["E02000984", "E02000985"]
+    assert lad["lad_name"].tolist() == ["Bolton"]
+    assert (tmp_path / MSOA_FILE).exists() and (tmp_path / LAD_FILE).exists()
+
+
+def test_get_bc_incidence_downloads_again_for_other_years(fake_raw_download, tmp_path):
+    """Test that `get_bc_incidence` does not make tables from downloads of other years."""
+    (tmp_path / "ndrs").mkdir()
+    write_ndrs_csv(tmp_path / raw_file(GeoLevel.MSOA, "2018-2022"), MSOA_ROWS)
+    write_ndrs_csv(tmp_path / raw_file(GeoLevel.LAD, "2018-2022"), LAD_ROWS)
+
+    inc.get_bc_incidence(years="2015-2019", data_dir=tmp_path)
+    assert fake_raw_download == [(GeoLevel.MSOA, "2015-2019"), (GeoLevel.LAD, "2015-2019")]
+
+
+def test_get_bc_incidence_keeps_the_download_when_making_the_table_fails(fake_raw_download, tmp_path):
+    """
+    Test that if a table cannot be made, `get_bc_incidence` saves no table in its place but keeps NDRS's download, so
+    the next run tries again from the download rather than reading a raw file as the table.
+    """
+    (tmp_path / "ndrs").mkdir()
+    write_ndrs_csv(tmp_path / raw_file(GeoLevel.MSOA), MSOA_ROWS + MSOA_ROWS[:1])  # an area's rate repeated
+
+    with pytest.raises(ValueError):
+        inc.get_bc_incidence(data_dir=tmp_path)
+    assert not (tmp_path / MSOA_FILE).exists()
+    assert (tmp_path / raw_file(GeoLevel.MSOA)).exists()
 
 
 # --- read_incidence ---

@@ -190,6 +190,9 @@ def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> 
     Run all the functions in this module, resulting in a final, cleaned, pivoted breast cancer incidence table for each
     geography, saved as 'gm_<level>_bc_incidence.csv' in `data_dir`.
 
+    NDRS's file is kept as downloaded, as 'ndrs/gm_<level>_bc_incidence_<years>.csv' in `data_dir`. A table that is
+    missing but whose download is there is made from it, without opening the dashboard again.
+
     A table already saved at its path is read from there instead of being downloaded again (whatever `years` it was
     made for), so the result always holds both tables.
 
@@ -214,9 +217,14 @@ def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> 
             results.append(read_incidence(path))
             continue
 
-        logger.info(f"Downloading {level.name} incidence data for {years} to {path}")
-        download_all_bc_incidence(level, path, years)
-        clean_df = clean_incidence(path, level)
+        # The same path the notebook downloads to, so either can use the other's download
+        raw_path = directory / "ndrs" / f"gm_{level.name.lower()}_bc_incidence_{years}.csv"
+        if raw_path.exists():
+            logger.info(f"{raw_path} already exists, making the table from it instead of downloading")
+        else:
+            logger.info(f"Downloading {level.name} incidence data for {years} to {raw_path}")
+            download_all_bc_incidence(level, raw_path, years)
+        clean_df = clean_incidence(raw_path, level)
         final_df = pivot_age_rates(clean_df, level)
         final_df.to_csv(path, index=False)
         results.append(final_df)
