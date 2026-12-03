@@ -42,7 +42,7 @@ playwright install chromium
 bcviz/
 ├── acquire/   downloading data, e.g. from the ONS Open Geography Portal and NDRS
 ├── data/      geographies, boundaries, and preparing data and joining it to boundaries
-├── viz/       colour scales and maps
+├── viz/       colour scales, maps, and plots of how measures relate (e.g. scatters)
 └── utils/     logging
 notebooks/     worked analyses, e.g. breast cancer incidence
 tests/         unit tests
