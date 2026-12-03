@@ -12,6 +12,7 @@ import pandas as pd
 
 from ..acquire import arcgis_rest as ag
 from ..utils import paths
+from ..utils.files import write_atomically
 from ..utils.logger import LoggingLevels, get_logger
 
 # Every LAD-level geography in Greater Manchester, for use in filtering data to only include these areas. This is not
@@ -145,7 +146,8 @@ def _get_geo_lookup_table() -> pd.DataFrame:
             "usertype",     # "1" is a "large user" and 0 is a "small user", purely based off Royal Mail post volume
             "ladnmw"        # the name of the LAD in Welsh; we don't need this for our purposes & blank mostly anyway
         ])
-        lookup_table.to_csv(csv_path, index=False)
+        with write_atomically(csv_path) as partial:
+            lookup_table.to_csv(partial, index=False)
         return lookup_table
 
     return pd.read_csv(csv_path)

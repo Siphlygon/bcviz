@@ -9,6 +9,7 @@ import geopandas as gpd
 
 from ..acquire import arcgis_rest as ag
 from ..utils import paths
+from ..utils.files import write_atomically
 from ..utils.logger import LoggingLevels, get_logger
 from .geography import GeoHierarchy, GeoLevel, standardise_columns
 
@@ -122,7 +123,8 @@ def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> li
 
         boundaries = download_boundaries(level, get_gm_codes(level) if gm_only else None)
         directory.mkdir(parents=True, exist_ok=True)
-        boundaries.to_file(path)
+        with write_atomically(path) as partial:
+            boundaries.to_file(partial, layer=path.stem)  # the layer is otherwise named after the temporary file
         results.append(boundaries)
     return results
 

@@ -9,6 +9,7 @@ import pandas as pd
 
 from ..acquire import ndrs
 from ..utils import paths
+from ..utils.files import write_atomically
 from ..utils.logger import LoggingLevels, get_logger
 from .geography import GeoHierarchy, GeoLevel
 
@@ -226,7 +227,8 @@ def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> 
             download_all_bc_incidence(level, raw_path, years)
         clean_df = clean_incidence(raw_path, level)
         final_df = pivot_age_rates(clean_df, level)
-        final_df.to_csv(path, index=False)
+        with write_atomically(path) as partial:
+            final_df.to_csv(partial, index=False)
         results.append(final_df)
     return results
 

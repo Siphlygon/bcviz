@@ -148,6 +148,14 @@ def test_get_all_boundaries_downloads_gm_and_saves(fake_pipeline, tmp_path):
     assert gpd.read_file(tmp_path / LAD_FILE)["lad_code"].tolist() == ["E08000001"]
 
 
+def test_get_all_boundaries_names_each_saved_layer_after_its_file(fake_pipeline, tmp_path):
+    """Test that `get_all_boundaries` names each file's layer after the file, as if it were written there directly."""
+    boundaries.get_all_boundaries(data_dir=tmp_path)
+    assert gpd.list_layers(tmp_path / MSOA_FILE)["name"].tolist() == ["gm_msoa_boundaries"]
+    assert gpd.list_layers(tmp_path / LAD_FILE)["name"].tolist() == ["gm_lad_boundaries"]
+    assert sorted(file.name for file in tmp_path.iterdir()) == [LAD_FILE, MSOA_FILE]
+
+
 def test_get_all_boundaries_saves_to_the_data_folder_by_default(fake_pipeline, tmp_path):
     """Test that `get_all_boundaries` saves to the project's data folder (here in tmp_path, see conftest), making it."""
     boundaries.get_all_boundaries()
