@@ -3,14 +3,17 @@ A module to allow the in-Python mapping of GeoDataFrames without needing to use 
 designed to use small-steps that easily allow for different types of maps to be created in e.g., Jupyter Notebooks:
 
     fills       draw_classed           polygons coloured by a scale (see scales.py)
+                draw_bivariate         polygons coloured by two measures at once, with a BivariateScale
     overlays    draw_boundaries        outlines, e.g. districts over MSOAs
-                add_labels             text at the visual centre of each polygon, e.g. district names
+                add_polygon_labels     text at the visual centre of each polygon, e.g. district names
     keys        add_colorbar           a stepped colorbar for a scale
                 add_legend             a legend from any handles, e.g. scale.handles() and missing_handle()
+                add_bivariate_legend   a grid of a BivariateScale's colours, beside the map
     furniture   finish                 axis off, scale bar, title
 
-`choropleth` combines them for the common case, which is currently the only one explicitly supported. For anything else,
-call the steps directly. Every step draws onto an Axes it is given, so the caller always owns the figure (and saves it).
+`choropleth` and `bivariate_choropleth` combine them for the common cases, which are currently the only ones explicitly
+supported. For anything else, call the steps directly. Every step draws onto an Axes it is given, so the caller always
+owns the figure (and saves it).
 """
 from typing import Literal
 
@@ -21,7 +24,7 @@ from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
 from matplotlib.colorbar import Colorbar
 from matplotlib.legend import Legend
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, Rectangle
 from matplotlib.text import Text
 from matplotlib_scalebar.scalebar import ScaleBar
 from shapely.geometry import MultiPolygon, Point, Polygon
@@ -29,7 +32,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import polylabel
 
 from ..utils.logger import LoggingLevels, get_logger
-from .scales import ClassedScale
+from .scales import BivariateScale, ClassedScale
 
 logger = get_logger("bcviz.viz.maps", LoggingLevels.INFO)
 
@@ -81,6 +84,59 @@ def draw_classed(ax: Axes,
     # Check for missing values i.e., NaN which don't pass a .all check
     if not has_value.all():
         gdf[~has_value].plot(ax=ax, **MISSING_STYLE)
+    return ax
+
+
+def draw_bivariate(ax: Axes,
+                   gdf: gpd.GeoDataFrame,
+                   x_column: str,
+                   y_column: str,
+                   scale: BivariateScale,
+                   edgecolor: str = "white",
+                   linewidth: float = 0.3) -> Axes:
+    """
+    Colour each polygon by its pair of classes in `scale`, one from each of two columns; polygons missing either value
+    get `MISSING_STYLE`, as a colour from one measure alone would read as a pair.
+
+    Parameters
+    ----------
+    ax : Axes
+        Matplotlib Axes to draw on.
+    gdf : gpd.GeoDataFrame
+        A GeoDataFrame containing the polygons to colour.
+    x_column : str
+        Column of `gdf` holding the measure across the key of `scale`, e.g. "imd_score".
+    y_column : str
+        Column of `gdf` holding the measure up the key of `scale`, e.g. "asr_rate".
+    scale : BivariateScale
+        A dataclass containing both measures' classes and the colour of each pair.
+    edgecolor : str, optional
+        Colour of polygon edges, by default "white".
+    linewidth : float, optional
+        Width of polygon edges, by default 0.3.
+
+    Returns
+    -------
+    Axes
+        The Axes object with the drawn polygons.
+
+    Raises
+    ------
+    ValueError
+        If `x_column` or `y_column` is not present in `gdf`.
+    """
+    for column in (x_column, y_column):
+        if column not in gdf.columns:
+            raise ValueError(f"Column {column!r} not in GeoDataFrame")
+    has_both = gdf[x_column].notna() & gdf[y_column].notna()
+    gdf[has_both].plot(
+        ax=ax,
+        color=scale.colours(gdf.loc[has_both, x_column], gdf.loc[has_both, y_column]),
+        edgecolor=edgecolor,
+        linewidth=linewidth
+    )
+    if not has_both.all():
+        gdf[~has_both].plot(ax=ax, **MISSING_STYLE)
     return ax
 
 
@@ -227,6 +283,52 @@ def add_legend(ax: Axes, handles: list[Patch], **kwargs) -> Legend:
     return ax.legend(handles=handles, **{"loc": "lower left", "frameon": False, **kwargs})
 
 
+def add_bivariate_legend(ax: Axes,
+                         scale: BivariateScale,
+                         bounds: tuple[float, float, float, float] = (1.02, 0.05, 0.25, 0.25),
+                         fontsize: float = 8) -> Axes:
+    """
+    Add the key for `scale` as a grid of its colours, in a small Axes of its own placed against `ax`. The classes of
+    `scale.x` run left to right and those of `scale.y` bottom to top, ticked at their edges and labelled with each
+    scale's label, so the top-right square is where both measures are highest.
+
+    Parameters
+    ----------
+    ax : Axes
+        The map's Axes, which the key is placed against.
+    scale : BivariateScale
+        A dataclass containing both measures' classes and the colour of each pair.
+    bounds : tuple[float, float, float, float], optional
+        Where the key goes, as (left, bottom, width, height) in shares of `ax`'s size, by default just outside its right
+        edge, near the bottom.
+    fontsize : float, optional
+        Size of the tick labels and axis labels in points, by default 8.
+
+    Returns
+    -------
+    Axes
+        The key's own Axes.
+    """
+    key = ax.inset_axes(bounds)
+    grid = scale.grid
+    for j in range(scale.y.k):
+        for i in range(scale.x.k):
+            key.add_patch(Rectangle((i, j), 1, 1, facecolor=grid[j, i], edgecolor="white", linewidth=1))
+    key.set_xlim(0, scale.x.k)
+    key.set_ylim(0, scale.y.k)
+    key.set_aspect("equal")  # square cells, whatever the shape of `bounds`
+    key.set_xticks(range(scale.x.k + 1), [scale.x.fmt.format(x=edge) for edge in scale.x.edges], fontsize=fontsize)
+    key.set_yticks(range(scale.y.k + 1), [scale.y.fmt.format(x=edge) for edge in scale.y.edges], fontsize=fontsize)
+    key.set_xlabel(f"{scale.x.label} →", fontsize=fontsize)
+    key.set_ylabel(f"{scale.y.label} →", fontsize=fontsize)
+    # The vertical axis is labelled on the right, away from the map, so its labels can't run into it
+    key.yaxis.tick_right()
+    key.yaxis.set_label_position("right")
+    key.tick_params(length=2)
+    key.spines[:].set_visible(False)
+    return key
+
+
 # --- FURNITURE ---
 def finish(ax: Axes, title: str | None = None, scalebar: bool = True, margin: float | None = 0.0) -> Axes:
     """
@@ -289,7 +391,8 @@ def choropleth(ax: Axes,
     boundaries : gpd.GeoDataFrame | None
         Outlines to draw on top, e.g. districts.
     boundary_labels : str | None
-        Column of `boundaries` to label each of its areas with, e.g. "LAD21NM" for district names (see `add_labels`).
+        Column of `boundaries` to label each of its areas with, e.g. "lad_name" for district names (see
+        `add_polygon_labels`).
     key : "colorbar" or "legend"
         How to show the classes.
     title : str | None
@@ -328,6 +431,71 @@ def choropleth(ax: Axes,
             add_legend(ax=ax, handles=missing)
     else:
         add_legend(ax=ax, handles=[*scale.handles(), *missing], title=scale.label)
+    return finish(ax=ax, title=title, scalebar=True, margin=margin)
+
+
+def bivariate_choropleth(ax: Axes,
+                         gdf: gpd.GeoDataFrame,
+                         x_column: str,
+                         y_column: str,
+                         scale: BivariateScale,
+                         *,
+                         boundaries: gpd.GeoDataFrame | None = None,
+                         boundary_labels: str | None = None,
+                         title: str | None = None,
+                         margin: float | None = 0.0) -> Axes:
+    """
+    A bivariate choropleth of `x_column` and `y_column` in `gdf`: each polygon is coloured by its pair of classes in
+    `scale`, with the grid of colours beside the map as its key and, if any area is missing either value, a legend
+    entry for them.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes to draw on, e.g. from `fig, ax = plt.subplots()`.
+    gdf : gpd.GeoDataFrame
+        Polygons to colour.
+    x_column : str
+        Column of `gdf` holding the measure across the key, e.g. "imd_score".
+    y_column : str
+        Column of `gdf` holding the measure up the key, e.g. "asr_rate".
+    scale : BivariateScale
+        Both measures' classes and colours, and their labels, e.g. `BivariateScale.from_data(gdf["imd_score"],
+        gdf["asr_rate"], x_label="IMD score", y_label="ASR per 100,000")`.
+    boundaries : gpd.GeoDataFrame | None
+        Outlines to draw on top, e.g. districts.
+    boundary_labels : str | None
+        Column of `boundaries` to label each of its areas with, e.g. "lad_name" for district names (see
+        `add_polygon_labels`).
+    title : str | None
+        Title of the map.
+    margin : float | None
+        Padding around the map, as a share of its size (see `finish`); None keeps matplotlib's default of 5%.
+
+    Returns
+    -------
+    Axes
+        The same `ax`, with the map drawn on it.
+    """
+    for column in (x_column, y_column):
+        if column not in gdf.columns:
+            raise ValueError(f"Column {column!r} not in GeoDataFrame")
+    if boundary_labels is not None and (boundaries is None or boundary_labels not in boundaries.columns):
+        raise ValueError(f"boundary_labels must be a column of boundaries, got {boundary_labels!r}")
+
+    logger.info(f"Plotting bivariate map of {x_column} and {y_column}...")
+    # Draw area values and give a faint border to distinguish neighbours of the same pair of classes
+    draw_bivariate(ax=ax, gdf=gdf, x_column=x_column, y_column=y_column, scale=scale)
+    draw_boundaries(ax=ax, gdf=gdf, color="darkgray", linewidth=0.5)
+
+    if boundaries is not None:
+        draw_boundaries(ax=ax, gdf=boundaries)
+        if boundary_labels is not None:
+            add_polygon_labels(ax=ax, gdf=boundaries, column=boundary_labels)
+
+    add_bivariate_legend(ax=ax, scale=scale)
+    if (gdf[x_column].isna() | gdf[y_column].isna()).any():
+        add_legend(ax=ax, handles=[missing_handle()])
     return finish(ax=ax, title=title, scalebar=True, margin=margin)
 
 
