@@ -71,6 +71,8 @@ The data used so far, with the attribution statements required when reproducing 
   Contains OS data © Crown copyright and database right 2026.\
   Contains Royal Mail data © Royal Mail copyright and database right 2026.\
   Source: Office for National Statistics licensed under the Open Government Licence v.3.0.
+- **Deprivation:** the [English Indices of Deprivation 2025](https://www.gov.uk/government/statistics/english-indices-of-deprivation-2025), File 7, from the Ministry of Housing, Communities and Local Government. Each MSOA's score is the population-weighted mean of its LSOAs' scores, calculated by `bcviz`.\
+  Contains public sector information licensed under the Open Government Licence v3.0.
 
 ## Licence
 
