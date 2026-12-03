@@ -17,7 +17,7 @@ Spatial analysis and visualisation provide a way to probe the spatial structure 
 
 ## Status
 
-`bcviz` is in early development. So far it can download breast cancer incidence data and boundaries for Greater Manchester, join them together, and draw choropleth maps such as the one above. Deprivation and other risk factors are next, along with spatial analysis of how they relate to breast cancer.
+`bcviz` is in early development. So far it can download breast cancer incidence, deprivation and boundaries for Greater Manchester, join them together, and draw choropleth maps such as the one above, including deprivation next to incidence. Other risk factors are next, along with spatial analysis of how they relate to breast cancer.
 
 ## Installation
 
@@ -34,7 +34,7 @@ playwright install chromium
 
 ## Usage
 
-`bcviz` is a set of small building blocks for downloading data, preparing it and mapping it (see [Project structure](#project-structure)). The notebooks in [`notebooks/`](notebooks/) put them together into complete analyses, such as the map above (see [`notebooks/incidence.ipynb`](notebooks/incidence.ipynb)). Downloaded data is kept in a `data/` folder, which is not part of the repository.
+`bcviz` is a set of small building blocks for downloading data, preparing it and mapping it (see [Project structure](#project-structure)). The notebooks in [`notebooks/`](notebooks/) put them together into complete analyses, such as the map above (see [`notebooks/incidence.ipynb`](notebooks/incidence.ipynb)) and deprivation mapped next to incidence (see [`notebooks/deprivation.ipynb`](notebooks/deprivation.ipynb)). Downloaded data is kept in a `data/` folder, which is not part of the repository.
 
 ## Project structure
 
