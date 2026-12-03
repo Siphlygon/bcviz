@@ -4,7 +4,8 @@ Colour scales for maps and plots: how values are grouped into classes, and which
 A scale is built once and then used both to colour the data and to draw its key (colorbar or legend), so the two always
 agree. Passing the same scale to several maps makes the same colour mean the same value on all of them.
 
-Currently only supports a classified scheme, but is intended to eventually also support continuous data.
+Currently only supports a classified scheme, but is intended to eventually also support continuous data. A
+`BivariateScale` pairs two classified scales, to colour areas by two measures at once.
 """
 # Keeps type hints as text rather than running them. Before Python 3.14, `pd.Series[float]` would otherwise be run when
 # each function is defined and fail, as pandas' Series can only be subscripted by type checkers (via pandas-stubs).
@@ -32,7 +33,7 @@ class ClassedScale:
     Attributes
     ----------
     edges : tuple[float, ...]
-        Class boundaries, lowest first; k classes have k + 1 edges.
+        Class boundaries, lowest first; `k` classes have `k + 1` edges.
     cmap : ListedColormap
         Exactly one colour per class.
     label : str
@@ -51,7 +52,8 @@ class ClassedScale:
                   scheme: str = "quantiles",
                   k: int = 5,
                   colours: str | Colormap = "Purples",
-                  **kwargs) -> "ClassedScale":
+                  colour_range: tuple[float, float] = (0.15, 0.9),
+                  **kwargs) -> ClassedScale:
         """
         Classes chosen from the data by a mapclassify scheme, e.g. "quantiles", "fisherjenks", "equalinterval".
 
@@ -70,6 +72,9 @@ class ClassedScale:
             The number of classes in which to use for the scale. The default is 5.
         colours : str | Colormap, optional
             The colours to use in the scale, by default "Purples".
+        colour_range : tuple[float, float], optional
+            The part of `colours` to take the classes' colours from, as (start, stop) positions along it from 0 to 1, by
+            default (0.15, 0.9), so the lowest class isn't white and the highest isn't too dark (see `_ramp`).
         **kwargs
             Additional keyword arguments for the constructor.
 
@@ -90,12 +95,16 @@ class ClassedScale:
         edges = (float(values.min()), *map(float, classifier.bins))
         return cls(
             edges=edges,
-            cmap=_ramp(colours, len(edges)-1),
+            cmap=_ramp(colours, len(edges)-1, colour_range),
             **kwargs
         )
 
     @classmethod
-    def fixed(cls, edges: Sequence[float], colours: str | Colormap = "Purples", **kwargs) -> "ClassedScale":
+    def fixed(cls,
+              edges: Sequence[float],
+              colours: str | Colormap = "Purples",
+              colour_range: tuple[float, float] = (0.15, 0.9),
+              **kwargs) -> ClassedScale:
         """
         Create a scale with fixed class boundaries at chosen `edges`.
         
@@ -108,6 +117,8 @@ class ClassedScale:
             The class boundaries for the scale.
         colours : str | Colormap, optional
             The colours to use in the scale, by default "Purples".
+        colour_range : tuple[float, float], optional
+            The part of `colours` to take the classes' colours from, by default (0.15, 0.9) (see `from_data`).
         **kwargs
             Additional keyword arguments for the constructor.
 
@@ -118,7 +129,7 @@ class ClassedScale:
         """
         return cls(
             edges=tuple(map(float, edges)),
-            cmap=_ramp(colours, len(edges)-1),
+            cmap=_ramp(colours, len(edges)-1, colour_range),
             **kwargs
         )
 
@@ -200,15 +211,146 @@ class ClassedScale:
                 for i, (low, high) in enumerate(pairwise(self.edges))]
 
 
-def _ramp(colours: str | Colormap, k: int, light: float = 0.15, dark: float = 0.9) -> ListedColormap:
+@dataclass(frozen=True)
+class BivariateScale:
     """
-    `Create a ListedColormap with `k` evenly spaced colours from a sequential colormap, skipping its lightest end so the
-    first class isn't mistaken for the page background.
+    A scale for two measures at once: each is split into classes by its own ClassedScale, and every pair of classes
+    gets its own colour, so one map can show where both measures are high, both low, or only one is high.
 
-    The best colormaps for mapping generally go from white or close-to-white to a very dark colour. It can be helpful
-    to avoid having the lowest valued polygons look white (as they blend into the background) and it can also be
-    helpful to restrict the darkest a colour can get (as it may be too dark to distinguish different classes or from
-    black borders).
+    A pair's colour is its two classes' colours multiplied together, like two inks printed over each other. In the key,
+    `x`'s colours run along the bottom row and `y`'s up the left side, and the two mix towards the top right.
+
+    Make one from data with `from_data`, or from two scales of your own, e.g. with fixed edges or a different scheme for
+    each measure. Give those a lighter `colour_range` than a single map's, as colours multiplied together are darker
+    than either (see `from_data`).
+
+    Attributes
+    ----------
+    x : ClassedScale
+        Classes and colours of the measure across the key, e.g. IMD score.
+    y : ClassedScale
+        Classes and colours of the measure up the key, e.g. ASR per 100,000.
+    """
+    x: ClassedScale
+    y: ClassedScale
+
+    @classmethod
+    def from_data(cls,
+                  x_values: pd.Series[float],
+                  y_values: pd.Series[float],
+                  scheme: str = "quantiles",
+                  k: int = 3,
+                  x_colours: str | Colormap = "Oranges",
+                  x_colour_range: tuple[float, float] = (0.05, 0.6),
+                  y_colours: str | Colormap = "Purples",
+                  y_colour_range: tuple[float, float] = (0.1, 0.8),
+                  x_label: str = "",
+                  y_label: str = "") -> BivariateScale:
+        """
+        Classes for each measure chosen from its own values by a mapclassify scheme (see `ClassedScale.from_data`), with
+        colours from part of each colormap, lighter than a single map's, so the pairs stay distinct when multiplied.
+
+        Parameters
+        ----------
+        x_values : pd.Series[float]
+            The values of the measure across the key (horizontal scale).
+        y_values : pd.Series[float]
+            The values of the measure up the key (vertical scale).
+        scheme : str, optional
+            The mapclassify scheme for both measures, by default "quantiles".
+        k : int, optional
+            The number of classes for each measure, by default 3, for 3 x 3 = 9 colours; with more, the colours become
+            hard to tell apart.
+        x_colours : str | Colormap, optional
+            The colours of the measure across the key, by default "Oranges".
+        x_colour_range : tuple[float, float], optional
+            The part of `x_colours` to take its classes' colours from, as (start, stop) positions along it from 0 to 1
+            (see `ClassedScale.from_data`), by default (0.05, 0.6). Both ranges stop well short of a single map's
+            (0.15, 0.9), as two colours multiplied together are darker than either, and the highest pair would otherwise
+            be near-black. This is likely to need tweaking depending on the chosen colourmaps, as at any value 0-1, one
+            map may give a stronger colour than the other, and would therefore dominate the bivariate map.
+        y_colours : str | Colormap, optional
+            The colours of the measure up the key, by default "Purples".
+        y_colour_range : tuple[float, float], optional
+            The part of `y_colours` to take its classes' colours from (see `x_colour_range`), by default (0.1, 0.8).
+        x_label : str, optional
+            The label for the values across the key (horizontal scale).
+        y_label : str, optional
+            The label for the values up the key (vertical scale).
+
+        Returns
+        -------
+        BivariateScale
+            The scale for the two measures.
+
+        Raises
+        ------
+        ValueError
+            If either measure has no values once missing ones are dropped.
+        """
+        x = ClassedScale.from_data(x_values, scheme=scheme, k=k, colours=x_colours, colour_range=x_colour_range,
+                                   label=x_label)
+        y = ClassedScale.from_data(y_values, scheme=scheme, k=k, colours=y_colours, colour_range=y_colour_range,
+                                   label=y_label)
+        return cls(x=x, y=y)
+
+    @property
+    def grid(self) -> np.ndarray:
+        """
+        The colour of every pair of classes, laid out like the key: `grid[j, i]` is the colour for class j of `y`
+        (row j, counting up from the bottom) and class i of `x` (column i, from the left).
+
+        Each is its two classes' colours multiplied together, channel by channel: red, green, blue and alpha (opacity),
+        each from 0 to 1. Multiplying never makes a colour lighter, and white (1, 1, 1, 1) leaves the other colour as it
+        is. Opaque colours stay opaque, as 1 x 1 = 1.
+
+        Returns
+        -------
+        np.ndarray
+            An array of RGBA colours, one per pair of classes, with shape (y.k, x.k, 4).
+        """
+        x_rgba = self.x.cmap(np.arange(self.x.k))  # one row of red, green, blue and alpha per class
+        y_rgba = self.y.cmap(np.arange(self.y.k))
+        # y's colours as a column and x's as a row, so numpy multiplies every pair of them
+        return y_rgba[:, np.newaxis, :] * x_rgba[np.newaxis, :, :]
+
+    def colours(self, x_values: pd.Series[float], y_values: pd.Series[float]) -> np.ndarray:
+        """
+        Get the RGBA colour of each area's pair of classes, from its value of each measure.
+
+        Parameters
+        ----------
+        x_values : pd.Series[float]
+            Each area's value of the measure across the key.
+        y_values : pd.Series[float]
+            Each area's value of the measure up the key, in the same order.
+
+        Returns
+        -------
+        np.ndarray
+            An array of RGBA colours, one per area.
+
+        Raises
+        ------
+        ValueError
+            If the two hold different numbers of values, or any is missing or outside its scale's edges (see
+            `ClassedScale.classify`).
+        """
+        if len(x_values) != len(y_values):
+            raise ValueError(f"Need one value of each measure per area, got {len(x_values)} and {len(y_values)}")
+        return self.grid[self.y.classify(y_values), self.x.classify(x_values)]
+
+
+def _ramp(colours: str | Colormap, k: int, colour_range: tuple[float, float]) -> ListedColormap:
+    """
+    Create a ListedColormap of `k` evenly spaced colours from part of a colormap.
+
+    `colour_range` is the part, as (start, stop) positions along the colormap from 0 to 1. The best colormaps for
+    mapping generally go from white or close-to-white to a very dark colour, so starting after 0 keeps the lowest
+    valued polygons from looking white (and blending into the background), and stopping before 1 keeps the highest
+    from being too dark to tell apart from the class below or from black borders. A position isn't a lightness: the
+    same position can be lighter along one colormap than along another, so this may need adjustment depending on the
+    specific colormap used.
 
     Parameters
     ----------
@@ -216,15 +358,13 @@ def _ramp(colours: str | Colormap, k: int, light: float = 0.15, dark: float = 0.
         The matplotlib colormap to use.
     k : int
         The number of colours to create.
-    light : float, optional
-        The lightness of the lightest colour, on a scale of 0-1. Default is 0.15.
-    dark : float, optional
-        The lightness of the darkest colour, on a scale of 0-1. Default is 0.9.
-    
+    colour_range : tuple[float, float]
+        Where along the colormap the first and last colours are, from 0 to 1, e.g. (0.15, 0.9).
+
     Returns
     -------
     ListedColormap
         The created colormap.
     """
     cmap = matplotlib.colormaps.get_cmap(colours)
-    return ListedColormap(cmap(np.linspace(light, dark, k)))
+    return ListedColormap(cmap(np.linspace(*colour_range, k)))
