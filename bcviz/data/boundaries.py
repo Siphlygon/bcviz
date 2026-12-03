@@ -91,7 +91,7 @@ def get_gm_codes(geo_level: GeoLevel) -> list[str]:
     return [area.code for area in geo_h.get_areas_in_gm(geo_level)]
 
 
-def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> list[gpd.GeoDataFrame]:
+def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> dict[GeoLevel, gpd.GeoDataFrame]:
     """
     This function downloads all the boundaries for the geographies of interest and saves them to disk, as
     'gm_<level>_boundaries.gpkg' in `data_dir`.
@@ -108,24 +108,24 @@ def get_all_boundaries(gm_only: bool = True, data_dir: Path | None = None) -> li
 
     Returns
     -------
-    list[gpd.GeoDataFrame]
-        The boundaries for each geography, MSOA first then LAD.
+    dict[GeoLevel, gpd.GeoDataFrame]
+        The boundaries for each geography (MSOA and LAD), by level.
     """
     directory = paths.DATA_DIR if data_dir is None else data_dir
-    results = []
+    results: dict[GeoLevel, gpd.GeoDataFrame] = {}
     for level in (GeoLevel.MSOA, GeoLevel.LAD):
         path = directory / f"gm_{level.name.lower()}_boundaries.gpkg"
         if path.exists():
             logger.info(f"{path} already exists, reading it instead of downloading")
             # Files saved before boundaries were renamed on download, or by other code, may still have ONS's names
-            results.append(standardise_columns(gpd.read_file(path)))
+            results[level] = standardise_columns(gpd.read_file(path))
             continue
 
         boundaries = download_boundaries(level, get_gm_codes(level) if gm_only else None)
         directory.mkdir(parents=True, exist_ok=True)
         with write_atomically(path) as partial:
             boundaries.to_file(partial, layer=path.stem)  # the layer is otherwise named after the temporary file
-        results.append(boundaries)
+        results[level] = boundaries
     return results
 
 

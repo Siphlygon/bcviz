@@ -186,7 +186,7 @@ def read_incidence(csv_path: str | Path) -> pd.DataFrame:
     return pd.read_csv(csv_path, dtype={"count": "Int64", **flags})
 
 
-def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> list[pd.DataFrame]:
+def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> dict[GeoLevel, pd.DataFrame]:
     """
     Run all the functions in this module, resulting in a final, cleaned, pivoted breast cancer incidence table for each
     geography, saved as 'gm_<level>_bc_incidence.csv' in `data_dir`.
@@ -206,16 +206,16 @@ def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> 
 
     Returns
     -------
-    list[pd.DataFrame]
-        The final, cleaned, pivoted breast cancer incidence tables, MSOA first then LAD.
+    dict[GeoLevel, pd.DataFrame]
+        The final, cleaned, pivoted breast cancer incidence tables for each geography (MSOA and LAD), by level.
     """
     directory = paths.DATA_DIR if data_dir is None else data_dir
-    results = []
+    results: dict[GeoLevel, pd.DataFrame] = {}
     for level in (GeoLevel.MSOA, GeoLevel.LAD):
         path = directory / f"gm_{level.name.lower()}_bc_incidence.csv"
         if path.exists():
             logger.info(f"{path} already exists, reading it instead of downloading")
-            results.append(read_incidence(path))
+            results[level] = read_incidence(path)
             continue
 
         # The same path the notebook downloads to, so either can use the other's download
@@ -229,7 +229,7 @@ def get_bc_incidence(years: str = "2018-2022", data_dir: Path | None = None) -> 
         final_df = pivot_age_rates(clean_df, level)
         with write_atomically(path) as partial:
             final_df.to_csv(partial, index=False)
-        results.append(final_df)
+        results[level] = final_df
     return results
 
 

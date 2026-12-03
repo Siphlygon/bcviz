@@ -56,6 +56,6 @@ if __name__ == "__main__":
 
     geo_boundaries = boundaries.get_all_boundaries()
     bc_incidences = ndrs_incidence.get_bc_incidence()
-    for geo_boundary, bc_incidence, level in zip(geo_boundaries, bc_incidences, [GeoLevel.MSOA, GeoLevel.LAD]):
-        joined = join_to_boundaries(geo_boundary, bc_incidence, level)
+    for level, geo_boundary in geo_boundaries.items():
+        joined = join_to_boundaries(geo_boundary, bc_incidences[level], level)
         joined.to_file(paths.DATA_DIR / f"gm_{level.name.lower()}_bc_incidence_joined.gpkg")

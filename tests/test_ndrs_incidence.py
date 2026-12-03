@@ -228,8 +228,10 @@ def fake_raw_download(monkeypatch):
 def test_get_bc_incidence_saves_pivoted_tables_and_keeps_the_downloads(fake_raw_download, tmp_path):
     """Test that `get_bc_incidence` saves pivoted tables, keeping NDRS's downloads as they were in their own files."""
     msoa_path, lad_path = tmp_path / MSOA_FILE, tmp_path / LAD_FILE
-    msoa, lad = inc.get_bc_incidence(years="2015-2019", data_dir=tmp_path)
+    tables = inc.get_bc_incidence(years="2015-2019", data_dir=tmp_path)
+    msoa, lad = tables[GeoLevel.MSOA], tables[GeoLevel.LAD]
 
+    assert list(tables) == [GeoLevel.MSOA, GeoLevel.LAD]
     assert fake_raw_download == [(GeoLevel.MSOA, "2015-2019"), (GeoLevel.LAD, "2015-2019")]
     assert msoa.columns.tolist() == ["msoa_code", "msoa_name", *PIVOTED_COLUMNS]
     assert lad.columns.tolist() == ["lad_code", "lad_name", *PIVOTED_COLUMNS]
@@ -249,15 +251,16 @@ def test_get_bc_incidence_saves_to_the_data_folder_by_default(fake_raw_download,
 def test_get_bc_incidence_reads_existing_files_instead_of_downloading(fake_raw_download, tmp_path):
     """Test that `get_bc_incidence` reads existing files instead of downloading new ones."""
     msoa_path, lad_path = tmp_path / MSOA_FILE, tmp_path / LAD_FILE
-    first_msoa, _ = inc.get_bc_incidence(data_dir=tmp_path)
+    first_msoa = inc.get_bc_incidence(data_dir=tmp_path)[GeoLevel.MSOA]
     lad_path.unlink()
     (tmp_path / raw_file(GeoLevel.LAD)).unlink()
     saved = msoa_path.read_text()
     fake_raw_download.clear()
 
-    msoa, lad = inc.get_bc_incidence(data_dir=tmp_path)
+    tables = inc.get_bc_incidence(data_dir=tmp_path)
+    msoa, lad = tables[GeoLevel.MSOA], tables[GeoLevel.LAD]
     assert fake_raw_download == [(GeoLevel.LAD, "2018-2022")]
-    pd.testing.assert_frame_equal(msoa, first_msoa)  # still first, and typed as if just made
+    pd.testing.assert_frame_equal(msoa, first_msoa)  # typed as if just made
     assert lad["lad_name"].tolist() == ["Bolton"]
     assert msoa_path.read_text() == saved
 
@@ -268,7 +271,8 @@ def test_get_bc_incidence_makes_tables_from_existing_downloads(fake_raw_download
     write_ndrs_csv(tmp_path / raw_file(GeoLevel.MSOA), MSOA_ROWS)
     write_ndrs_csv(tmp_path / raw_file(GeoLevel.LAD), LAD_ROWS)
 
-    msoa, lad = inc.get_bc_incidence(data_dir=tmp_path)
+    tables = inc.get_bc_incidence(data_dir=tmp_path)
+    msoa, lad = tables[GeoLevel.MSOA], tables[GeoLevel.LAD]
     assert fake_raw_download == []
     assert msoa["msoa_code"].tolist() == ["E02000984", "E02000985"]
     assert lad["lad_name"].tolist() == ["Bolton"]

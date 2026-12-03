@@ -138,8 +138,10 @@ def fake_pipeline(monkeypatch):
 
 def test_get_all_boundaries_downloads_gm_and_saves(fake_pipeline, tmp_path):
     """Test that `get_all_boundaries` downloads only the Greater Manchester boundaries, and saves them."""
-    msoa, lad = boundaries.get_all_boundaries(data_dir=tmp_path)
+    saved = boundaries.get_all_boundaries(data_dir=tmp_path)
+    msoa, lad = saved[GeoLevel.MSOA], saved[GeoLevel.LAD]
 
+    assert list(saved) == [GeoLevel.MSOA, GeoLevel.LAD]
     assert fake_pipeline["downloaded"] == [(GeoLevel.MSOA, GM_CODES[GeoLevel.MSOA]),
                                            (GeoLevel.LAD, GM_CODES[GeoLevel.LAD])]
     assert msoa["msoa_code"].tolist() == ["E02000000"]
@@ -165,9 +167,9 @@ def test_get_all_boundaries_saves_to_the_data_folder_by_default(fake_pipeline, t
 
 def test_get_all_boundaries_can_download_every_area(fake_pipeline, tmp_path):
     """Test that `get_all_boundaries` downloads every area, not just Greater Manchester's, if turned off in the call."""
-    msoa, lad = boundaries.get_all_boundaries(gm_only=False, data_dir=tmp_path)
+    everywhere = boundaries.get_all_boundaries(gm_only=False, data_dir=tmp_path)
     assert fake_pipeline["downloaded"] == [(GeoLevel.MSOA, None), (GeoLevel.LAD, None)]
-    assert len(msoa) == 2 and len(lad) == 2
+    assert len(everywhere[GeoLevel.MSOA]) == 2 and len(everywhere[GeoLevel.LAD]) == 2
 
 
 def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pipeline, tmp_path):
@@ -179,9 +181,10 @@ def test_get_all_boundaries_reads_existing_files_instead_of_downloading(fake_pip
     points(["E02000123"], "MSOA21CD").to_file(msoa_path)
     saved = msoa_path.read_bytes()
 
-    msoa, lad = boundaries.get_all_boundaries(data_dir=tmp_path)
+    result = boundaries.get_all_boundaries(data_dir=tmp_path)
+    msoa, lad = result[GeoLevel.MSOA], result[GeoLevel.LAD]
     assert [level for level, _ in fake_pipeline["downloaded"]] == [GeoLevel.LAD]
-    assert msoa["msoa_code"].tolist() == ["E02000123"]  # still first, so callers can pair results with levels
+    assert msoa["msoa_code"].tolist() == ["E02000123"]
     assert msoa.crs.to_epsg() == 27700
     assert lad["lad_code"].tolist() == ["E08000001"]
     assert msoa_path.read_bytes() == saved
@@ -192,7 +195,8 @@ def test_get_all_boundaries_with_both_files_saved_downloads_nothing(fake_pipelin
     points(["E02000123"], "MSOA21CD").to_file(tmp_path / MSOA_FILE)
     points(["E08000001"], "LAD21CD").to_file(tmp_path / LAD_FILE)
 
-    msoa, lad = boundaries.get_all_boundaries(data_dir=tmp_path)
+    result = boundaries.get_all_boundaries(data_dir=tmp_path)
+    msoa, lad = result[GeoLevel.MSOA], result[GeoLevel.LAD]
     assert fake_pipeline["downloaded"] == []
     assert msoa["msoa_code"].tolist() == ["E02000123"]
     assert lad["lad_code"].tolist() == ["E08000001"]
