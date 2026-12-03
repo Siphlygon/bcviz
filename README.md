@@ -17,7 +17,7 @@ Spatial analysis and visualisation provide a way to probe the spatial structure 
 
 ## Status
 
-`bcviz` is in early development. So far it can download breast cancer incidence data and boundaries for Greater Manchester, join them together, and draw choropleth maps such as the one above. Deprivation and other risk factors are next, along with spatial analysis of how they relate to breast cancer.
+`bcviz` is in early development. So far it can download breast cancer incidence, deprivation and boundaries for Greater Manchester, join them together, and draw choropleth maps such as the one above, including deprivation next to incidence. Other risk factors are next, along with spatial analysis of how they relate to breast cancer.
 
 ## Installation
 
@@ -34,7 +34,7 @@ playwright install chromium
 
 ## Usage
 
-`bcviz` is a set of small building blocks for downloading data, preparing it and mapping it (see [Project structure](#project-structure)). The notebooks in [`notebooks/`](notebooks/) put them together into complete analyses, such as the map above (see [`notebooks/incidence.ipynb`](notebooks/incidence.ipynb)). Downloaded data is kept in a `data/` folder, which is not part of the repository.
+`bcviz` is a set of small building blocks for downloading data, preparing it and mapping it (see [Project structure](#project-structure)). The notebooks in [`notebooks/`](notebooks/) put them together into complete analyses, such as the map above (see [`notebooks/incidence.ipynb`](notebooks/incidence.ipynb)) and deprivation mapped next to incidence (see [`notebooks/deprivation.ipynb`](notebooks/deprivation.ipynb)). Downloaded data is kept in a `data/` folder, which is not part of the repository.
 
 ## Project structure
 
@@ -42,7 +42,7 @@ playwright install chromium
 bcviz/
 ├── acquire/   downloading data, e.g. from the ONS Open Geography Portal and NDRS
 ├── data/      geographies, boundaries, and preparing data and joining it to boundaries
-├── viz/       colour scales and maps
+├── viz/       colour scales, maps, and plots of how measures relate (e.g. scatters)
 └── utils/     logging
 notebooks/     worked analyses, e.g. breast cancer incidence
 tests/         unit tests
@@ -71,6 +71,8 @@ The data used so far, with the attribution statements required when reproducing 
   Contains OS data © Crown copyright and database right 2026.\
   Contains Royal Mail data © Royal Mail copyright and database right 2026.\
   Source: Office for National Statistics licensed under the Open Government Licence v.3.0.
+- **Deprivation:** the [English Indices of Deprivation 2025](https://www.gov.uk/government/statistics/english-indices-of-deprivation-2025), File 7, from the Ministry of Housing, Communities and Local Government. Each MSOA's score is the population-weighted mean of its LSOAs' scores, calculated by `bcviz`.\
+  Contains public sector information licensed under the Open Government Licence v3.0.
 
 ## Licence
 

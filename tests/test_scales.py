@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from matplotlib.colors import ListedColormap
 
-from bcviz.viz.scales import ClassedScale
+from bcviz.viz.scales import BivariateScale, ClassedScale
 
 EDGES = (72.0, 129.0, 150.0, 200.0)
 
@@ -16,6 +16,20 @@ EDGES = (72.0, 129.0, 150.0, 200.0)
 def scale() -> ClassedScale:
     """Three classes: 72-129, 129-150 and 150-200."""
     return ClassedScale.fixed(EDGES, label="ASR per 100,000")
+
+
+@pytest.fixture
+def bivariate() -> BivariateScale:
+    """IMD scores across in three classes, 0-20, 20-40 and 40-60, and `scale`'s three classes of ASR up."""
+    return BivariateScale(x=ClassedScale.fixed([0, 20, 40, 60], colours="Oranges", label="IMD score"),
+                          y=ClassedScale.fixed(EDGES, label="ASR per 100,000"))
+
+
+@pytest.fixture
+def scores() -> pd.Series:
+    """Fifty IMD scores spread unevenly, like real ones."""
+    rng = np.random.default_rng(1)
+    return pd.Series(rng.gamma(shape=4, scale=7, size=50), name="imd_score")
 
 
 @pytest.fixture
@@ -96,6 +110,17 @@ def test_fixed_accepts_a_colormap_object():
     by_name = ClassedScale.fixed(EDGES, colours="Blues")
     by_object = ClassedScale.fixed(EDGES, colours=matplotlib.colormaps["Blues"])
     np.testing.assert_array_equal(by_name.cmap.colors, by_object.cmap.colors)
+
+
+@pytest.mark.parametrize("make", [
+    lambda rates, **kwargs: ClassedScale.from_data(rates, k=3, **kwargs),
+    lambda rates, **kwargs: ClassedScale.fixed(EDGES, **kwargs),
+], ids=["from_data", "fixed"])
+def test_colours_come_from_the_colour_range_given(rates, make):
+    """Test that the classes' colours are spread evenly over the part of the colormap given, from its start to its
+    stop."""
+    scale = make(rates, colours="Greens", colour_range=(0.3, 0.6))
+    np.testing.assert_array_equal(scale.cmap.colors, matplotlib.colormaps["Greens"]([0.3, 0.45, 0.6]))
 
 
 # --- validation ---
@@ -210,3 +235,122 @@ def test_handles_have_the_class_colours(scale):
     """Test that each legend entry has its class's colour."""
     for i, handle in enumerate(scale.handles()):
         np.testing.assert_array_equal(handle.get_facecolor(), scale.cmap(i))
+
+
+def luminance(rgba: np.ndarray) -> np.ndarray:
+    """How light each colour is, from 0 (black) to 1 (white)."""
+    return 0.2126 * rgba[..., 0] + 0.7152 * rgba[..., 1] + 0.0722 * rgba[..., 2]
+
+
+# --- BivariateScale.from_data ---
+def test_bivariate_from_data_classes_each_measure_on_its_own_values(scores, rates):
+    """Test that each measure gets the same classes as a scale made from its values alone, in thirds by default."""
+    bivariate = BivariateScale.from_data(scores, rates)
+    assert bivariate.x.edges == ClassedScale.from_data(scores, k=3).edges
+    assert bivariate.y.edges == ClassedScale.from_data(rates, k=3).edges
+    assert bivariate.grid.shape == (3, 3, 4)
+
+
+def test_bivariate_from_data_passes_scheme_k_and_labels(scores, rates):
+    """Test that the scheme, number of classes and labels reach both measures' scales."""
+    bivariate = BivariateScale.from_data(scores, rates, scheme="equalinterval", k=4, x_label="IMD score",
+                                         y_label="ASR per 100,000")
+    assert bivariate.x.edges == ClassedScale.from_data(scores, scheme="equalinterval", k=4).edges
+    assert (bivariate.x.label, bivariate.y.label) == ("IMD score", "ASR per 100,000")
+    assert bivariate.grid.shape == (4, 4, 4)
+
+
+def test_bivariate_from_data_uses_the_colours_and_ranges_given(scores, rates):
+    """Test that each measure's colours come from its own colormap and range, so other colours can be given ranges
+    that suit them."""
+    bivariate = BivariateScale.from_data(scores, rates, x_colours="Blues", x_colour_range=(0.2, 0.5),
+                                         y_colours="Greens", y_colour_range=(0.3, 0.7))
+    np.testing.assert_array_equal(bivariate.x.cmap.colors, matplotlib.colormaps["Blues"]([0.2, 0.35, 0.5]))
+    np.testing.assert_array_equal(bivariate.y.cmap.colors, matplotlib.colormaps["Greens"]([0.3, 0.5, 0.7]))
+
+
+def test_bivariate_scale_from_your_own_scales_matches_from_data(scores, rates):
+    """Test that two scales made with the same classes, colours and ranges as `from_data` give the same colours, so a
+    bivariate scale can be built from scales of your own, e.g. with fixed edges."""
+    x = ClassedScale.from_data(scores, k=3, colours="Oranges", colour_range=(0.05, 0.6))
+    y = ClassedScale.from_data(rates, k=3, colours="Purples", colour_range=(0.1, 0.8))
+    np.testing.assert_array_equal(BivariateScale(x=x, y=y).grid, BivariateScale.from_data(scores, rates).grid)
+
+
+def test_bivariate_from_data_gives_every_pair_its_own_colour(scores, rates):
+    """Test that no two pairs of classes share a colour."""
+    colours = BivariateScale.from_data(scores, rates).grid.reshape(-1, 4)
+    assert len(np.unique(colours.round(6), axis=0)) == len(colours)
+
+
+def test_bivariate_from_data_darkens_as_either_measure_rises(scores, rates):
+    """Test that each pair is darker than the one to its left and the one below it, so the lowest pair is lightest
+    and the highest darkest."""
+    light = luminance(BivariateScale.from_data(scores, rates).grid)
+    assert np.all(np.diff(light, axis=1) < 0)
+    assert np.all(np.diff(light, axis=0) < 0)
+
+
+def test_bivariate_from_data_lowest_pair_is_not_white(scores, rates):
+    """Test that the lowest pair is visibly coloured, so it can't be mistaken for the background or a missing area."""
+    assert not np.allclose(BivariateScale.from_data(scores, rates).grid[0, 0, :3], 1.0, atol=0.03)
+
+
+def test_bivariate_from_data_highest_pair_is_not_near_black(scores, rates):
+    """Test that the highest pair is still a colour: from a single map's darker ramps it would be near-black."""
+    assert luminance(BivariateScale.from_data(scores, rates).grid[-1, -1]) > 0.1
+
+
+def test_bivariate_from_data_rejects_a_measure_with_no_values(scores):
+    """Test that a measure with no values at all (e.g. all suppressed) gives an error."""
+    with pytest.raises(ValueError, match="no values"):
+        BivariateScale.from_data(scores, pd.Series([np.nan] * len(scores)))
+
+
+# --- BivariateScale.grid ---
+def test_bivariate_grid_has_a_row_per_y_class_and_a_column_per_x_class():
+    """Test that the grid runs y up its rows and x along its columns, even when they have different numbers of
+    classes."""
+    bivariate = BivariateScale(x=ClassedScale.fixed([0, 20, 40]), y=ClassedScale.fixed(EDGES))
+    assert bivariate.grid.shape == (3, 2, 4)
+
+
+def test_bivariate_grid_multiplies_the_two_classes_colours(bivariate):
+    """Test that each pair's colour is its two classes' colours multiplied together, and still fully opaque."""
+    for j in range(bivariate.y.k):
+        for i in range(bivariate.x.k):
+            np.testing.assert_allclose(bivariate.grid[j, i], np.multiply(bivariate.y.cmap(j), bivariate.x.cmap(i)))
+    assert np.all(bivariate.grid[..., 3] == 1.0)
+
+
+def test_bivariate_scale_cannot_be_changed(bivariate):
+    """Test that a bivariate scale is frozen, like the scales it holds."""
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        bivariate.x = bivariate.y  # type: ignore[misc]
+
+
+# --- BivariateScale.colours ---
+def test_bivariate_colours_are_the_colours_of_each_pair(bivariate):
+    """Test that each area's colour is its pair's, in the order given."""
+    colours = bivariate.colours(pd.Series([10.0, 50.0, 30.0]), pd.Series([100.0, 175.0, 140.0]))
+    np.testing.assert_array_equal(colours, [bivariate.grid[0, 0], bivariate.grid[2, 2], bivariate.grid[1, 1]])
+
+
+def test_bivariate_colours_tell_the_two_measures_apart(bivariate):
+    """Test that a high x with a low y gets a different colour from a low x with a high y."""
+    colours = bivariate.colours(pd.Series([50.0, 10.0]), pd.Series([100.0, 175.0]))
+    np.testing.assert_array_equal(colours, [bivariate.grid[0, 2], bivariate.grid[2, 0]])
+    assert not np.allclose(colours[0], colours[1])
+
+
+@pytest.mark.parametrize("x_value, y_value", [(np.nan, 100.0), (10.0, np.nan), (70.0, 100.0), (10.0, 250.0)])
+def test_bivariate_colours_reject_missing_or_outside_values(bivariate, x_value, y_value):
+    """Test that a missing value, or one outside its scale, in either measure is an error rather than a wrong colour."""
+    with pytest.raises(ValueError, match="1 values are missing or outside"):
+        bivariate.colours(pd.Series([10.0, x_value]), pd.Series([100.0, y_value]))
+
+
+def test_bivariate_colours_need_as_many_values_of_each_measure(bivariate):
+    """Test that measures of different lengths are an error, not a mismatched pairing."""
+    with pytest.raises(ValueError, match="got 2 and 3"):
+        bivariate.colours(pd.Series([10.0, 30.0]), pd.Series([100.0, 140.0, 175.0]))

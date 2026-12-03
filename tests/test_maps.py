@@ -13,22 +13,26 @@ from matplotlib import patheffects
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.colors import BoundaryNorm, to_rgba, to_rgba_array
+from matplotlib.patches import Rectangle
 from matplotlib_scalebar.scalebar import ScaleBar
 from shapely.geometry import MultiPolygon, Point, box
 
 from bcviz.viz.maps import (
     MISSING_LABEL,
     MISSING_STYLE,
+    add_bivariate_legend,
     add_colorbar,
     add_legend,
     add_polygon_labels,
+    bivariate_choropleth,
     choropleth,
+    draw_bivariate,
     draw_boundaries,
     draw_classed,
     finish,
     missing_handle,
 )
-from bcviz.viz.scales import ClassedScale
+from bcviz.viz.scales import BivariateScale, ClassedScale
 
 LABEL = "ASR per 100,000"
 
@@ -78,6 +82,25 @@ def scale() -> ClassedScale:
 
 
 @pytest.fixture
+def both_areas(areas) -> gpd.GeoDataFrame:
+    """`areas` with an IMD score too, except the fifth: the fourth is missing its rate and the fifth its score."""
+    return areas.assign(imd_score=[10.0, 25.0, 45.0, 15.0, np.nan, 55.0])
+
+
+@pytest.fixture
+def complete_both_areas(both_areas) -> gpd.GeoDataFrame:
+    """`both_areas` without the two missing a value."""
+    return both_areas.dropna(subset=["asr_rate", "imd_score"])
+
+
+@pytest.fixture
+def bivariate() -> BivariateScale:
+    """IMD scores across in classes 0-20, 20-40 and 40-60, and `scale`'s classes of ASR up, covering `both_areas`."""
+    return BivariateScale(x=ClassedScale.fixed([0, 20, 40, 60], colours="Oranges", label="IMD score"),
+                          y=ClassedScale.fixed([72, 129, 150, 200], label=LABEL))
+
+
+@pytest.fixture
 def ax() -> Axes:
     """Empty Axes on a new figure."""
     return plt.subplots()[1]
@@ -123,6 +146,44 @@ def test_draw_classed_leaves_the_data_unchanged(ax, areas, scale):
     before = areas.copy()
     draw_classed(ax, areas, "asr_rate", scale)
     assert_geodataframe_equal(areas, before)
+
+
+# --- draw_bivariate ---
+def test_draw_bivariate_fills_each_area_with_its_pairs_colour(ax, both_areas, bivariate):
+    """Test that each area with both values is filled with its pair of classes' colour, in the order of the data."""
+    draw_bivariate(ax, both_areas, "imd_score", "asr_rate", bivariate)
+    has_both = both_areas[["imd_score", "asr_rate"]].notna().all(axis=1)
+    expected = bivariate.colours(both_areas.loc[has_both, "imd_score"], both_areas.loc[has_both, "asr_rate"])
+    np.testing.assert_allclose(ax.collections[0].get_facecolor(), expected)
+
+
+def test_draw_bivariate_hatches_areas_missing_either_value(ax, both_areas, bivariate):
+    """Test that areas missing their rate or their score are drawn separately, hatched."""
+    draw_bivariate(ax, both_areas, "imd_score", "asr_rate", bivariate)
+    filled, missing = ax.collections
+    assert len(filled.get_paths()) == 4
+    assert len(missing.get_paths()) == 2
+    assert missing.get_hatch() == MISSING_STYLE["hatch"]
+
+
+def test_draw_bivariate_draws_one_layer_when_nothing_is_missing(ax, complete_both_areas, bivariate):
+    """Test that no hatched layer is drawn when every area has both values."""
+    draw_bivariate(ax, complete_both_areas, "imd_score", "asr_rate", bivariate)
+    assert len(ax.collections) == 1
+
+
+@pytest.mark.parametrize("x_column, y_column", [("imd_rank", "asr_rate"), ("imd_score", "count")])
+def test_draw_bivariate_rejects_an_unknown_column(ax, both_areas, bivariate, x_column, y_column):
+    """Test that either column not being in the data is a clear error."""
+    with pytest.raises(ValueError, match="not in GeoDataFrame"):
+        draw_bivariate(ax, both_areas, x_column, y_column, bivariate)
+
+
+def test_draw_bivariate_leaves_the_data_unchanged(ax, both_areas, bivariate):
+    """Test that drawing doesn't modify the GeoDataFrame."""
+    before = both_areas.copy()
+    draw_bivariate(ax, both_areas, "imd_score", "asr_rate", bivariate)
+    assert_geodataframe_equal(both_areas, before)
 
 
 # --- draw_boundaries ---
@@ -273,6 +334,44 @@ def test_add_legend_kwargs_override_the_defaults(ax):
     assert legend.get_title().get_text() == "Key"
 
 
+# --- add_bivariate_legend ---
+def test_add_bivariate_legend_is_a_grid_of_each_pairs_colour(ax, bivariate):
+    """Test that the key has a square for every pair of classes, x's classes running across and y's up."""
+    key = add_bivariate_legend(ax, bivariate)
+    squares = {(int(square.get_x()), int(square.get_y())): to_rgba(square.get_facecolor())
+               for square in key.patches if isinstance(square, Rectangle)}
+    assert len(key.patches) == 9
+    assert sorted(squares) == [(i, j) for i in range(3) for j in range(3)]
+    for (i, j), colour in squares.items():
+        np.testing.assert_allclose(colour, bivariate.grid[j, i])
+
+
+def test_add_bivariate_legend_ticks_each_axis_at_its_edges_and_labels_it(ax, bivariate):
+    """Test that each axis of the key is ticked at its scale's edges, and labelled with its label and an arrow."""
+    key = add_bivariate_legend(ax, bivariate)
+    assert [label.get_text() for label in key.get_xticklabels()] == ["0", "20", "40", "60"]
+    assert [label.get_text() for label in key.get_yticklabels()] == ["72", "129", "150", "200"]
+    assert (key.get_xlabel(), key.get_ylabel()) == ("IMD score →", f"{LABEL} →")
+
+
+def test_add_bivariate_legend_sits_beside_the_map_labelled_away_from_it(ax, bivariate):
+    """Test that the key is placed outside the map's right edge by default, with its vertical axis labelled on the far
+    side, so nothing in it covers the map."""
+    key = add_bivariate_legend(ax, bivariate)
+    ax.figure.canvas.draw()  # the key is only placed when the figure is drawn
+    assert key.get_position().x0 > ax.get_position().x1
+    assert key.yaxis.get_label_position() == "right"
+
+
+def test_add_bivariate_legend_can_be_placed_inside_the_map(ax, bivariate):
+    """Test that bounds move the key, here inside the map's top left corner."""
+    key = add_bivariate_legend(ax, bivariate, bounds=(0.05, 0.6, 0.3, 0.3))
+    ax.figure.canvas.draw()
+    map_box, key_box = ax.get_position(), key.get_position()
+    assert map_box.x0 < key_box.x0 < key_box.x1 < map_box.x1
+    assert map_box.y0 < key_box.y0 < key_box.y1 < map_box.y1
+
+
 # --- finish ---
 def test_finish_hides_the_axes_and_adds_the_title(ax):
     """Test that the axes are hidden and the title is set."""
@@ -400,3 +499,65 @@ def test_choropleth_saves_to_a_file(areas, districts, scale):
                title="Breast cancer incidence")
     figure.savefig("map.png", dpi=50, bbox_inches="tight")
     assert Path("map.png").stat().st_size > 0
+
+
+# --- bivariate_choropleth ---
+def test_bivariate_choropleth_has_a_key_and_a_missing_entry(ax, both_areas, bivariate):
+    """Test the default map: the key beside the map, and a legend entry for the areas missing a value."""
+    bivariate_choropleth(ax, both_areas, "imd_score", "asr_rate", bivariate, title="Incidence and deprivation")
+    assert len(ax.child_axes) == 1  # the key, which belongs to the map's Axes rather than the figure
+    assert legend_texts(ax) == [MISSING_LABEL]
+    assert ax.get_title() == "Incidence and deprivation"
+
+
+def test_bivariate_choropleth_has_no_legend_when_nothing_is_missing(ax, complete_both_areas, bivariate):
+    """Test that no legend is added when there's nothing missing to explain."""
+    bivariate_choropleth(ax, complete_both_areas, "imd_score", "asr_rate", bivariate)
+    assert ax.get_legend() is None
+
+
+def test_bivariate_choropleth_draws_boundaries_on_top(ax, both_areas, districts, bivariate):
+    """Test that boundaries are drawn after (so over) the filled areas."""
+    bivariate_choropleth(ax, both_areas, "imd_score", "asr_rate", bivariate, boundaries=districts)
+    assert len(ax.collections) == 4  # filled, hatched, the areas' own outlines, then the districts
+    assert isinstance(ax.collections[-1], LineCollection)
+
+
+def test_bivariate_choropleth_labels_the_boundaries(ax, both_areas, districts, bivariate):
+    """Test that boundary_labels writes each boundary area's name."""
+    bivariate_choropleth(ax, both_areas, "imd_score", "asr_rate", bivariate, boundaries=districts,
+                         boundary_labels="lad_name")
+    assert [text.get_text() for text in ax.texts] == ["West", "East"]
+
+
+@pytest.mark.parametrize("with_boundaries, boundary_labels", [(False, "lad_name"), (True, "LAD21NM")])
+def test_bivariate_choropleth_rejects_labels_not_in_the_boundaries_before_drawing(ax, both_areas, districts,
+                                                                                  bivariate, with_boundaries,
+                                                                                  boundary_labels):
+    """Test that labels without boundaries, or from a column the boundaries don't have, are an error before drawing."""
+    with pytest.raises(ValueError, match="boundary_labels must be a column of boundaries"):
+        bivariate_choropleth(ax, both_areas, "imd_score", "asr_rate", bivariate,
+                             boundaries=districts if with_boundaries else None, boundary_labels=boundary_labels)
+    assert not ax.collections
+
+
+@pytest.mark.parametrize("x_column, y_column", [("imd_rank", "asr_rate"), ("imd_score", "count")])
+def test_bivariate_choropleth_rejects_an_unknown_column_before_drawing(ax, both_areas, bivariate, x_column, y_column):
+    """Test that a bad column is an error, and nothing is half-drawn."""
+    with pytest.raises(ValueError, match="not in GeoDataFrame"):
+        bivariate_choropleth(ax, both_areas, x_column, y_column, bivariate)
+    assert not ax.collections
+
+
+def test_bivariate_choropleth_returns_the_axes_it_was_given(ax, both_areas, bivariate):
+    """Test that the map is drawn on, and returns, the caller's Axes."""
+    assert bivariate_choropleth(ax, both_areas, "imd_score", "asr_rate", bivariate) is ax
+
+
+def test_bivariate_choropleth_saves_to_a_file(both_areas, districts, bivariate):
+    """Test that a full map renders and saves with its key; the key is only placed when the figure is drawn."""
+    figure, map_ax = plt.subplots()
+    bivariate_choropleth(map_ax, both_areas, "imd_score", "asr_rate", bivariate, boundaries=districts,
+                         boundary_labels="lad_name", title="Incidence and deprivation")
+    figure.savefig("bivariate.png", dpi=50, bbox_inches="tight")
+    assert Path("bivariate.png").stat().st_size > 0
